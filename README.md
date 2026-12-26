@@ -9,7 +9,7 @@
 </p>
 
 > [!NOTE]
-> **Project Status: Early Beta / Work in Progress** — No official playable release has been published yet while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
+> **Project Status: Early Beta Pre-Release (`v0.1.0-beta`)** — Available as a source-only pre-release while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
 
 A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: Color Splash*** (Wii U), focused on **USA (`CNFE01`)** support (while maintaining **EUR `CNFP01`** address mappings), **True Native High Framerate (30–240+ FPS)**, **Full Save States**, **single-screen controller + hybrid mouse usability**, and major **CPU/Vulkan performance & stutter optimizations**.
 

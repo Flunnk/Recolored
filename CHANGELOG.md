@@ -21,6 +21,7 @@ First public beta release of **Recolored**, forked from [`Kaito-Shirakumo/Projec
 - **Windows x64 Profiling & Diagnostics Tooling:** Ported `thread_sampler.cpp` to x64 (with `VirtualQuery` stack bounds + VEH guard), added `vk-record` sampling, `--folded` / `--speedscope` export in `tools/bench/thread_profile.py`, one-click `profile_cpu.bat`, automatic `captures/stutter.log` (`rcpu`/`ecpu`), and optional Clang PGO (`PMCS_HOST_PGO=generate|use`).
 - **Automated Verification Suites:** Added `runtime/tools/pmcs_state_file_test.cpp`, `runtime/tools/pmcs_state_restart_test.py`, `runtime/tools/pmcs_state_smoke.cpp`, and `runtime/tools/pmcs_ticks_test.cpp`.
 - **Clean Source-Only Repository Hygiene:** Excluded ~1.57 GB of legacy upstream `sdk/pmcs/bin/pmcs-v*.exe` binaries, local toolchains, shader caches, profiles, and compiled game executables; added full bilingual documentation (`README.md`, `README.es.md`, `docs/`).
+- **Custom Recolored Branding & Icons:** Added custom logo (`docs/assets/logo.png`), multi-resolution Windows icon (`cmake/windows/recolored.ico`) embedded into both the launcher and `recolored.exe` and applied to window title bars and taskbar (`pmcs_apply_window_icon`), and updated window titles to `Paper Mario: Recolored`.
 
 ### Changed
 - **Direct Launch Support:** `recolored.exe` now reads `data-pmcs/install.json` automatically when invoked directly without `--game`.

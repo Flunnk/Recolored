@@ -8,6 +8,7 @@ First public beta release of **Recolored**, a Windows x64 + Vulkan static recomp
 
 ### Highlights
 * **USA (`CNFE01`) Support** alongside maintained **EUR (`CNFP01`)** address mappings (`pmcs_addrs.h`).
+* **Custom Recolored Branding:** Original paint-bucket logo (`docs/assets/logo.png`), multi-resolution Windows icon (`cmake/windows/recolored.ico`) applied to the launcher, game executable, title bar, and taskbar, and updated window title (`Paper Mario: Recolored`).
 * **True Native High Framerate (`30 / 60 / 90 / 120 / 180 / 240 / Auto / Unlocked`)** using `TimeMgr`'s real `frame_delta` clock with zero alpha-blend ghosting (plus legacy `30 Hz + Blend` mode).
 * **Extensive High-FPS Logic Fixes:**
   * Battle Action Commands preserve 1-frame `A` taps at 120 FPS; Hammer/Flower/Timing waits match 30 FPS (`1.367 s`).
@@ -46,6 +47,7 @@ Primera versión beta pública de **Recolored**, un fork solo de código fuente 
 
 ### Novedades principales
 * **Soporte USA (`CNFE01`)** manteniendo compatibilidad con **EUR (`CNFP01`)**.
+* **Identidad visual propia de Recolored:** Logo personalizado (`docs/assets/logo.png`), icono Windows multi-resolución (`cmake/windows/recolored.ico`) aplicado al lanzador, al ejecutable, a la barra de título y a la barra de tareas, y título de ventana actualizado (`Paper Mario: Recolored`).
 * **FPS nativos reales (`30 / 60 / 90 / 120 / 180 / 240 / Auto / Unlocked`)** sin *ghosting* (conservando modo `30 Hz + Blend`).
 * **Correcciones de ritmo a altos FPS:** Comandos de batalla (1 frame de `A` a 120 FPS = *«Genial»*), martillo/flor (`1.367 s` exactos), subida de tinta máxima (`PMeterLayout`), diálogos, botín enemigo, persecución de Shy Guy/Goombas (`waitframe(1.0f)`), acompañantes en escaleras (Sprint 2.6) y muelle (Sprint 2.7), más opción **`Fast battle card menu (QoL)`** activa por defecto.
 * **Full Save States 2.3.1 (formato `v2.2`, USA `CNFE01`):** 5 ranuras, carga desde el título (`F6` / `F2–F5`), LZ4 + SHA-256 + DPAPI, respaldos `.bak`, compatibilidad entre compilaciones y restauración de máscaras GPU `R8` 64×64.
