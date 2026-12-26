@@ -1,0 +1,872 @@
+#include "runtime.h"
+#include "input.h"
+#include "gfx/renderer.h"
+#include "overlay/hostui.h"
+#include "pmcs_controls.h"
+#include "pmcs_state.h"
+#include "pmcs_pacing.h"
+#include <atomic>
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+#include <vector>
+
+namespace pmcs {
+static std::atomic<int> selected{-1};
+static std::atomic<int> battlePromptsPref{-1};
+static std::atomic<int> battleDialoguePref{-1};
+static std::atomic<uint32_t> g_battle_epoch{1};
+int menu_key() {
+    int current = selected.load();
+    if (current >= 0) return current;
+    std::string value;
+    const int initial = hostui::get("pmcsMenuDoubleTap",value) && value.size()==1 &&
+        value[0]>='0' && value[0]<='4' ? value[0]-'0' : 0;
+    selected.compare_exchange_strong(current,initial);
+    return selected.load();
+}
+void set_menu_key(int key) {
+    if (key<0 || key>4) return;
+    selected.store(key);
+    hostui::set("pmcsMenuDoubleTap",std::to_string(key));
+}
+static bool load_bool_pref(std::atomic<int>& cache, const char* key, bool def) {
+    int cur = cache.load(std::memory_order_relaxed);
+    if (cur >= 0) return cur != 0;
+    std::string value;
+    bool on = def;
+    if (hostui::get(key, value)) {
+        if (value == "0" || value == "false") on = false;
+        else if (value == "1" || value == "true") on = true;
+    }
+    cache.compare_exchange_strong(cur, on ? 1 : 0);
+    return cache.load(std::memory_order_relaxed) != 0;
+}
+bool battle_prompts_enabled() {
+    return load_bool_pref(battlePromptsPref, "pmcsBattlePrompts", true);
+}
+void set_battle_prompts_enabled(bool enabled) {
+    battlePromptsPref.store(enabled ? 1 : 0, std::memory_order_relaxed);
+    hostui::set("pmcsBattlePrompts", enabled ? "1" : "0");
+}
+bool battle_dialogue_enabled() {
+    return load_bool_pref(battleDialoguePref, "pmcsBattleDialogue", true);
+}
+void set_battle_dialogue_enabled(bool enabled) {
+    battleDialoguePref.store(enabled ? 1 : 0, std::memory_order_relaxed);
+    hostui::set("pmcsBattleDialogue", enabled ? "1" : "0");
+}
+}
+
+namespace {
+std::mutex g_battle_mu;
+uint64_t g_battle_until = 0;
+pmcs::BattleHudState g_battle_state{};
+
+struct BattleTalk {
+    uint32_t win = 0;
+    uint64_t until = 0;
+    std::string text;
+};
+BattleTalk g_battle_talk{};
+
+void append_utf8(std::string& out, uint32_t cp) {
+    if (cp < 0x80u) {
+        out.push_back(char(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(char(0xC0u | (cp >> 6)));
+        out.push_back(char(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(char(0xE0u | (cp >> 12)));
+        out.push_back(char(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(char(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        out.push_back(char(0xF0u | (cp >> 18)));
+        out.push_back(char(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(char(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(char(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+std::string trim_talk(std::string s) {
+    auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (!s.empty() && is_ws(s.front())) s.erase(s.begin());
+    while (!s.empty() && is_ws(s.back())) s.pop_back();
+    return s;
+}
+
+std::string decode_talk_window(uint32_t win) {
+    const uint32_t base = win + 0x0102u;
+    const uint16_t cursor = ld16(win + 0x1904u);
+    constexpr uint32_t kMaxUnits = 1536u;
+
+    struct Page {
+        uint32_t startUnit;
+        uint32_t endUnit;
+        std::string text;
+    };
+    std::vector<Page> pages;
+    pages.push_back({0, 0, {}});
+
+    for (uint32_t i = 0; i < kMaxUnits;) {
+        const uint16_t u = ld16(base + i * 2u);
+        if (u == 0u) {
+            pages.back().endUnit = i;
+            break;
+        }
+        if (u == 0x000Au) {
+            pages.back().text.push_back('\n');
+            ++i;
+            continue;
+        }
+        if (u == 0x000Eu) {
+            if (i + 4u > kMaxUnits) break;
+            const uint16_t group = ld16(base + (i + 1u) * 2u);
+            const uint16_t type = ld16(base + (i + 2u) * 2u);
+            const uint16_t byteLen = ld16(base + (i + 3u) * 2u);
+            uint32_t skip = 4u + ((uint32_t(byteLen) + 1u) / 2u);
+            if (group == 0u && type == 0u && i + 4u < kMaxUnits) {
+                const uint16_t extraBytes = ld16(base + (i + 4u) * 2u);
+                const uint32_t totalSkip = skip + ((uint32_t(extraBytes) + 1u) / 2u);
+                if (i + totalSkip <= kMaxUnits) skip = totalSkip;
+            }
+            if (group == 1u && type == 1u) {
+                pages.back().endUnit = i;
+                pages.push_back({i + skip, 0, {}});
+            } else if (group == 0u && type == 4u) {
+                if (!pages.back().text.empty() && pages.back().text.back() != '\n')
+                    pages.back().text.push_back('\n');
+            }
+            i += std::max<uint32_t>(skip, 4u);
+            continue;
+        }
+        if (u == 0x000Fu) {
+            i += 3u;
+            continue;
+        }
+        if (u >= 0xD800u && u <= 0xDBFFu && i + 1u < kMaxUnits) {
+            const uint16_t lo = ld16(base + (i + 1u) * 2u);
+            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                const uint32_t cp = 0x10000u + (((uint32_t(u) - 0xD800u) << 10) | (uint32_t(lo) - 0xDC00u));
+                append_utf8(pages.back().text, cp);
+                i += 2u;
+                continue;
+            }
+        }
+        if (u >= 0x0020u && (u < 0xD800u || u > 0xDFFFu)) {
+            append_utf8(pages.back().text, u);
+        }
+        ++i;
+    }
+    if (pages.back().endUnit == 0 && !pages.back().text.empty())
+        pages.back().endUnit = kMaxUnits;
+
+    const Page* chosen = nullptr;
+    for (const auto& p : pages) {
+        if (cursor >= p.startUnit && cursor <= p.endUnit && !trim_talk(p.text).empty()) {
+            chosen = &p;
+            break;
+        }
+    }
+    if (!chosen) {
+        for (const auto& p : pages) {
+            if (!trim_talk(p.text).empty()) {
+                chosen = &p;
+                break;
+            }
+        }
+    }
+    return chosen ? trim_talk(chosen->text) : std::string{};
+}
+}
+
+extern "C" void pmcs_battle_phase_tick(unsigned ctrl, int phase) {
+    const uint32_t mgr = ld32(0x100B5F44u);
+    if (!ctrl || !mgr || phase < 1 || phase > 4) return;
+    pmcs::BattleHudState st{};
+    st.phase = static_cast<pmcs::BattlePhase>(phase);
+    st.substate = ld32(ctrl + 0x2C2Cu);
+    st.selectedCount = ld32(ctrl + 0x2C24u);
+    st.flags = ld32(mgr + 0x1F34u);
+    const bool rawOpp = (ld8(mgr + 0x1F44u) != 0) || (ld8(mgr + 0x1F45u) != 0);
+    const bool modalOpen = ld8(mgr + 0x08DBu) != 0;
+    const bool inputLocked = ld8(mgr + 0x08D8u) != 0;
+    const bool opponentsOpen = rawOpp && modalOpen;
+    const bool cardScreenHidden = rawOpp && !modalOpen;
+    st.opponentsOpen = opponentsOpen;
+    st.detailsOpen = ld8(mgr + 0x06D4u) != 0;
+    st.handBusy = (phase == 1 || phase == 2) && (ld8(mgr + 0x0668u + 0x271u) != 0);
+    if (phase == 1 || phase == 2) {
+        const uint32_t hand = mgr + 0x0668u;
+        const uint32_t begin = ld32(hand + 0x04u);
+        const uint32_t end = ld32(hand + 0x08u);
+        const int32_t focusIdx = static_cast<int32_t>(ld32(hand + 0x5Cu));
+        if (begin && end > begin && focusIdx >= 0 && static_cast<uint32_t>(focusIdx) < (end - begin) / 4u) {
+            const uint32_t cardObj = ld32(begin + static_cast<uint32_t>(focusIdx) * 4u);
+            const uint32_t layout = cardObj ? ld32(cardObj + 0xECu) : 0u;
+            const uint32_t xform = layout ? ld32(layout + 0x80u) : 0u;
+            if (xform) {
+                const float lx = ldf32(xform + 0x20u);
+                const float ly = ldf32(xform + 0x24u);
+                if (std::isfinite(lx) && std::isfinite(ly) && std::fabs(lx) <= 640.0f && std::fabs(ly) <= 360.0f) {
+                    st.focusCardValid = true;
+                    st.focusCardX = 640.0f + lx;
+                    st.focusCardY = 360.0f - ly;
+                }
+            }
+        }
+    }
+    st.active = !inputLocked && !cardScreenHidden;
+    const uint64_t until = st.active ? (render::frame_count() + pmcs::frames_from_30hz(3)) : 0u;
+    std::lock_guard<std::mutex> lk(g_battle_mu);
+    g_battle_state = st;
+    g_battle_until = until;
+}
+
+extern "C" void pmcs_battle_talk_tick(unsigned win) {
+    if (!win) return;
+    const uint32_t anim = ld32(win + 0x190Cu);
+    const uint32_t st = ld32(win + 0x1910u);
+    if (st == 0u || anim == 0u || anim >= 6u) {
+        std::lock_guard<std::mutex> lk(g_battle_mu);
+        if (g_battle_talk.win == win) {
+            g_battle_talk = {};
+        }
+        return;
+    }
+    std::string decoded = decode_talk_window(win);
+    if (decoded.empty()) return;
+    const uint64_t until = render::frame_count() + pmcs::frames_from_30hz(4);
+    std::lock_guard<std::mutex> lk(g_battle_mu);
+    g_battle_talk.win = win;
+    g_battle_talk.until = until;
+    g_battle_talk.text = std::move(decoded);
+}
+
+void pmcs::on_battle_start() {
+    g_battle_epoch.fetch_add(1u, std::memory_order_relaxed);
+}
+
+uint32_t pmcs::battle_epoch() {
+    return g_battle_epoch.load(std::memory_order_relaxed);
+}
+
+bool pmcs::battle_hud_state(BattleHudState& out) {
+    const uint64_t frame = render::frame_count();
+    std::lock_guard<std::mutex> lk(g_battle_mu);
+    if (!frame || frame > g_battle_until || !g_battle_state.active) return false;
+    out = g_battle_state;
+    return true;
+}
+
+bool pmcs::battle_dialogue(std::string& out) {
+    if (!battle_dialogue_enabled()) return false;
+    const uint64_t frame = render::frame_count();
+    std::lock_guard<std::mutex> lk(g_battle_mu);
+    if (!frame || frame > g_battle_until || !g_battle_state.active) return false;
+    if (g_battle_state.substate != 2u || g_battle_state.opponentsOpen || g_battle_state.detailsOpen) return false;
+    if (frame > g_battle_talk.until || g_battle_talk.text.empty()) return false;
+    out = g_battle_talk.text;
+    return true;
+}
+
+// TraceMain is the guest's interactive scissors state. Expire the
+// input when the guest stops ticking it, including on scene changes.
+static std::atomic<uint64_t> traceUntil{}, menuUntil{};
+static std::atomic<uint32_t> scissors{};
+static uint32_t pack(float x,float y) {
+    return 0x80000000u | (uint32_t(y)<<12) | uint32_t(x);
+}
+extern "C" void pmcs_trace_tick(unsigned self) {
+    // TraceMain state 2 waits for contact, 3 traces the polygon.
+    // 02312D3C and 023131EC store the current point in DRC pixels.
+    const auto state=ld32(self+12);
+    if (state!=2 && state!=3) {
+        traceUntil.store(0);
+        scissors.store(0);
+        return;
+    }
+    const float x=ldf32(self+0xc2c), y=ldf32(self+0xc30);
+    if (x>=0 && x<=1280 && y>=0 && y<=720)
+        scissors.store(pack(std::min(x,1279.f),std::min(y,719.f)));
+    const auto frame=render::frame_count();
+    const auto hold=pmcs::frames_from_30hz(3);
+    if (traceUntil.exchange(frame+hold)<frame) TRACE("[pmcs] scissors active at %.1f %.1f",x,y);
+}
+
+static std::atomic<uint64_t> menuSession{}, worldReady{}, worldPress{};
+static std::atomic<bool> worldMenu{};
+
+// Only the interactive world-map state polls the menu button at 0265D934.
+// Join its normal success branch, which pauses movement and owns menu exit.
+extern "C" void pmcs_world_request(Cpu* c, unsigned) {
+    const auto frame=render::frame_count();
+    worldReady.store(frame+pmcs::frames_from_30hz(2));
+    const auto until=worldPress.exchange(0);
+    if (until && frame<=until) c->r[3]=1;
+}
+extern "C" void pmcs_world_open(Cpu*, unsigned) {
+    worldReady.store(0);
+    worldMenu.store(true);
+    menuSession.store(render::frame_count()+pmcs::frames_from_30hz(90));
+    LOG("[Plus] Weltkarte | Menue angefordert");
+}
+
+bool pmcs::cursor(float&,float&,bool&) {
+    return false;
+}
+
+namespace {
+std::atomic<uint64_t> helpUntil{};
+std::mutex g_pause_mu;
+uint64_t g_pause_until = 0;
+pmcs::PauseHudState g_pause_state{};
+std::atomic<uint32_t> g_pause_presses{0};
+std::atomic<uint32_t> g_pause_dir{0};
+std::atomic<uint8_t> g_pause_tab{0};
+std::atomic<bool> g_pause_modal{false};
+std::atomic<int> g_items_slot{0};
+std::atomic<uint8_t> g_items_last_subtab{0xFFu};
+
+bool pause_try_switch_tab(int curTab, uint32_t keys, bool allow) {
+    if (!allow) return false;
+    int dir = 0;
+    if (keys & (input::kL | input::kZL)) dir = -1;
+    else if (keys & (input::kR | input::kZR)) dir = 1;
+    if (!dir) return false;
+    const uint32_t menu = ld32(0x100B5F6Cu);
+    const uint32_t tabBar = menu ? ld32(menu + 0x18u) : 0u;
+    if (!tabBar) return false;
+    const uint32_t disabled = ld32(tabBar + 0xE0u);
+    for (int step = 1; step <= 3; ++step) {
+        const int next = (curTab + dir * step + 4) & 3;
+        if (!(disabled & (1u << next))) {
+            st32(tabBar + 0xDCu, ld32(tabBar + 0xDCu) | (1u << next));
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t pause_consume_dir_step(uint64_t frame, uint32_t allowedMask) {
+    static thread_local uint32_t prevDir = 0;
+    static thread_local uint64_t nextRepeat = 0;
+    static thread_local unsigned epoch = 0;
+    if (epoch != pmcs::state::generation) {
+        epoch = pmcs::state::generation;
+        prevDir = 0;
+        nextRepeat = 0;
+    }
+    const uint32_t dir = g_pause_dir.load(std::memory_order_relaxed) & allowedMask;
+    if (!dir) {
+        prevDir = 0;
+        nextRepeat = 0;
+        return 0;
+    }
+    if (dir != prevDir || frame >= nextRepeat) {
+        const bool repeated = (dir == prevDir);
+        prevDir = dir;
+        nextRepeat = frame + pmcs::frames_from_30hz(repeated ? 5 : 14);
+        return dir;
+    }
+    return 0;
+}
+
+void publish_pause_state(const pmcs::PauseHudState& st, uint64_t frame) {
+    const uint64_t until = st.active ? (frame + pmcs::frames_from_30hz(3)) : 0u;
+    std::lock_guard<std::mutex> lk(g_pause_mu);
+    g_pause_state = st;
+    g_pause_until = until;
+}
+
+void clear_pause_state() {
+    g_pause_presses.store(0u, std::memory_order_relaxed);
+    g_pause_dir.store(0u, std::memory_order_relaxed);
+    g_pause_tab.store(uint8_t(pmcs::PauseTab::None), std::memory_order_relaxed);
+    g_pause_modal.store(false, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(g_pause_mu);
+    g_pause_until = 0u;
+    g_pause_state = {};
+}
+}
+
+bool pmcs::pause_hud_state(PauseHudState& out) {
+    const uint64_t frame = render::frame_count();
+    std::lock_guard<std::mutex> lk(g_pause_mu);
+    if (!frame || frame > g_pause_until || !g_pause_state.active) return false;
+    out = g_pause_state;
+    return true;
+}
+
+bool pmcs::help_visible() {
+    const auto until=helpUntil.load();
+    return until && render::frame_count()<=until;
+}
+
+extern "C" void pmcs_pause_cards_enter(unsigned page) {
+    const bool discardOpen = page && (ld32(page + 0x3D8u) != 0u);
+    g_pause_tab.store(uint8_t(pmcs::PauseTab::Cards), std::memory_order_relaxed);
+    g_pause_modal.store(discardOpen, std::memory_order_relaxed);
+    if (discardOpen) {
+        g_pause_presses.store(0u, std::memory_order_relaxed);
+        pmcs::PauseHudState st{};
+        st.tab = pmcs::PauseTab::Cards;
+        st.modalOpen = true;
+        st.active = true;
+        publish_pause_state(st, render::frame_count());
+    }
+}
+
+extern "C" int pmcs_pause_cards_tick(unsigned page) {
+    if (!page) return -1;
+    const uint64_t frame = render::frame_count();
+    const uint32_t menu = ld32(0x100B5F6Cu);
+    const uint32_t tabBar = menu ? ld32(menu + 0x18u) : 0u;
+    const uint32_t tabDisabled = tabBar ? ld32(tabBar + 0xE0u) : 0x1Fu;
+    const bool detailsOpen = ld8(page + 0x42Cu) != 0u;
+    const uint32_t hand = page + 0x18u;
+    const uint32_t begin = ld32(hand + 4u);
+    const uint32_t end = ld32(hand + 8u);
+    const uint32_t cardCount = (begin && end > begin) ? (end - begin) / 4u : 0u;
+    const uint32_t btnDisabled = ld32(page + 0x3A8u);
+    const bool handIdle = (ld32(hand + 0x130u) == 0u &&
+                           ld32(hand + 0x138u) == 0xFFFFFFFFu &&
+                           ld32(hand + 0x134u) == 0xFFFFFFFFu);
+    const bool canSort = !detailsOpen && cardCount > 0u && !(btnDisabled & 0x01u);
+    const bool canDetails = cardCount > 0u && !(btnDisabled & 0x02u);
+    const bool canTrash = !detailsOpen && cardCount > 0u && handIdle && (ld8(page + 0x298u) == 0u);
+
+    g_pause_tab.store(uint8_t(pmcs::PauseTab::Cards), std::memory_order_relaxed);
+    g_pause_modal.store(false, std::memory_order_relaxed);
+    const uint32_t keys = g_pause_presses.exchange(0u, std::memory_order_relaxed);
+    int trashIdx = -1;
+    if (!pause_try_switch_tab(1, keys, !detailsOpen)) {
+        if ((keys & input::kY) && canSort) {
+            st32(page + 0x3A4u, ld32(page + 0x3A4u) | 0x01u);
+        } else if ((keys & input::kX) && canDetails) {
+            st32(page + 0x3A4u, ld32(page + 0x3A4u) | 0x02u);
+        } else if ((keys & input::kA) && canTrash) {
+            const uint32_t idx = ld32(hand + 0x5Cu);
+            if (idx < cardCount) trashIdx = int(idx);
+        }
+    }
+
+    pmcs::PauseHudState st{};
+    st.tab = pmcs::PauseTab::Cards;
+    st.tabDisabled = tabDisabled;
+    st.modalOpen = false;
+    st.detailsOpen = detailsOpen;
+    st.canSort = canSort;
+    st.canDetails = canDetails;
+    st.canTrash = canTrash;
+    st.active = true;
+    publish_pause_state(st, frame);
+    return trashIdx;
+}
+
+extern "C" void pmcs_pause_status_tick(unsigned page, int maxRows, float rowHeight) {
+    if (!page) return;
+    const uint64_t frame = render::frame_count();
+    const uint32_t menu = ld32(0x100B5F6Cu);
+    const uint32_t tabBar = menu ? ld32(menu + 0x18u) : 0u;
+    const uint32_t tabDisabled = tabBar ? ld32(tabBar + 0xE0u) : 0x1Fu;
+
+    g_pause_tab.store(uint8_t(pmcs::PauseTab::Status), std::memory_order_relaxed);
+    g_pause_modal.store(false, std::memory_order_relaxed);
+    const uint32_t keys = g_pause_presses.exchange(0u, std::memory_order_relaxed);
+    pause_try_switch_tab(0, keys, true);
+
+    if (ld32(page + 0x114u) != 0u && maxRows > 0 && rowHeight > 1.0f) {
+        const uint32_t dir = pause_consume_dir_step(frame, input::kUp | input::kDown);
+        if (dir) {
+            const float curTarget = ldf32(page + 0x12Cu);
+            const float curPos = ldf32(page + 0x130u);
+            const int curRow = int(std::lround(curTarget / rowHeight));
+            const int nextRow = std::clamp(curRow + ((dir == input::kDown) ? 1 : -1), 0, maxRows);
+            const float nextTarget = float(nextRow) * rowHeight;
+            if (std::fabs(nextTarget - curTarget) > 0.5f) {
+                stf32(page + 0x120u, 0.0f);
+                stf32(page + 0x124u, 0.14f);
+                stf32(page + 0x128u, curPos);
+                stf32(page + 0x12Cu, nextTarget);
+                st32(page + 0x134u, 4u);
+            }
+        }
+    }
+
+    pmcs::PauseHudState st{};
+    st.tab = pmcs::PauseTab::Status;
+    st.tabDisabled = tabDisabled;
+    st.active = true;
+    publish_pause_state(st, frame);
+}
+
+static uint32_t find_items_subtab_layout(uint32_t page, uint32_t targetSubTab) {
+    const uint32_t head = ld32(page + 0xF0u);
+    if (!head) return 0u;
+    const uint32_t root = ld32(head + 0x04u);
+    uint32_t stack[16];
+    int sp = 0;
+    if (root && root != head && ld8(root + 0x39u) == 0u) stack[sp++] = root;
+    for (int iter = 0; sp > 0 && iter < 32; ++iter) {
+        const uint32_t node = stack[--sp];
+        if (!node || node == head || ld8(node + 0x39u) != 0u) continue;
+        if (ld32(node + 0x10u) == targetSubTab) {
+            const uint32_t pane = ld32(node + 0x0Cu);
+            const uint32_t r12 = pane ? ld32(pane + 0x88u) : 0u;
+            const uint32_t r5 = r12 ? ld32(r12 + 0x70u) : 0u;
+            return r5 ? ld32(r5 + 0x14u) : 0u;
+        }
+        const uint32_t left = ld32(node + 0x00u);
+        const uint32_t right = ld32(node + 0x08u);
+        if (left && left != head && ld8(left + 0x39u) == 0u && sp < 16) stack[sp++] = left;
+        if (right && right != head && ld8(right + 0x39u) == 0u && sp < 16) stack[sp++] = right;
+    }
+    return 0u;
+}
+
+extern "C" unsigned pmcs_pause_items_tick(unsigned page, float rowHeight, int* outSubTab, unsigned* outLayoutObj) {
+    if (outSubTab) *outSubTab = -1;
+    if (outLayoutObj) *outLayoutObj = 0u;
+    if (!page) return 0u;
+    const uint64_t frame = render::frame_count();
+    const uint32_t state = ld32(page + 0x18u);
+    const bool modal = (state != 0u) || (ld32(page + 0x128u) != 0u);
+    const uint32_t menu = ld32(0x100B5F6Cu);
+    const uint32_t tabBar = menu ? ld32(menu + 0x18u) : 0u;
+    const uint32_t tabDisabled = tabBar ? ld32(tabBar + 0xE0u) : 0x1Fu;
+
+    g_pause_tab.store(uint8_t(pmcs::PauseTab::Items), std::memory_order_relaxed);
+    g_pause_modal.store(modal, std::memory_order_relaxed);
+
+    const uint8_t subTab = ld8(page + 0x1A0u);
+    if (g_items_last_subtab.exchange(subTab, std::memory_order_relaxed) != subTab) {
+        g_items_slot.store(0, std::memory_order_relaxed);
+    }
+    const uint32_t count = ld32(page + 0x14Cu);
+    const uint32_t array = ld32(page + 0x148u);
+    int slotIdx = count ? std::clamp(g_items_slot.load(std::memory_order_relaxed), 0, int(count) - 1) : 0;
+    g_items_slot.store(slotIdx, std::memory_order_relaxed);
+
+    const uint32_t keys = g_pause_presses.exchange(0u, std::memory_order_relaxed);
+    if (!modal && !pause_try_switch_tab(2, keys, true)) {
+        const uint32_t subBit = (subTab == 0u) ? 0x02u : 0x01u;
+        if ((keys & input::kY) && !(ld32(page + 0x100u) & subBit)) {
+            const uint32_t targetSubTab = (subTab == 0u) ? 1u : 0u;
+            const uint32_t subLayout = find_items_subtab_layout(page, targetSubTab);
+            if (outSubTab) *outSubTab = int(targetSubTab);
+            if (outLayoutObj) *outLayoutObj = subLayout;
+            st32(page + 0xFCu, ld32(page + 0xFCu) | subBit);
+            g_items_slot.store(0, std::memory_order_relaxed);
+            slotIdx = 0;
+        } else {
+            const uint32_t dir = pause_consume_dir_step(frame, input::kUp | input::kDown | input::kLeft | input::kRight);
+            if (dir && count > 0u) {
+                int next = slotIdx;
+                if (dir == input::kLeft && (next & 1)) next -= 1;
+                else if (dir == input::kRight && !(next & 1) && next + 1 < int(count)) next += 1;
+                else if (dir == input::kUp && next >= 2) next -= 2;
+                else if (dir == input::kDown && next + 2 < int(count)) next += 2;
+                slotIdx = next;
+                g_items_slot.store(slotIdx, std::memory_order_relaxed);
+
+                const int row = next >> 1;
+                const int maxRows = std::max(0, ((int(count) + 1) >> 1) - 5);
+                if (maxRows > 0 && rowHeight > 1.0f) {
+                    const float curTarget = ldf32(page + 0x168u);
+                    const float curPos = ldf32(page + 0x16Cu);
+                    int topRow = std::clamp(int(std::lround(curTarget / rowHeight)), 0, maxRows);
+                    if (row < topRow) topRow = row;
+                    else if (row > topRow + 4) topRow = row - 4;
+                    const float nextTarget = float(topRow) * rowHeight;
+                    if (std::fabs(nextTarget - curTarget) > 0.5f) {
+                        stf32(page + 0x15Cu, 0.0f);
+                        stf32(page + 0x160u, 0.14f);
+                        stf32(page + 0x164u, curPos);
+                        stf32(page + 0x168u, nextTarget);
+                        st32(page + 0x170u, 4u);
+                    }
+                }
+            }
+            if ((keys & input::kA) && array && uint32_t(slotIdx) < count) {
+                const uint32_t slot = array + uint32_t(slotIdx) * 0x110u;
+                if (ld8(slot + 0x10Cu) == 0u) {
+                    const float dur = ldf32(page + 0x160u);
+                    const float tgt = ldf32(page + 0x168u);
+                    stf32(page + 0x15Cu, dur);
+                    stf32(page + 0x16Cu, tgt);
+                    st32(slot + 0xECu, ld32(slot + 0xECu) | 1u);
+                }
+            }
+        }
+    }
+
+    const uint32_t focusSlot = (!modal && array && count > 0u && uint32_t(slotIdx) < count)
+        ? (array + uint32_t(slotIdx) * 0x110u) : 0u;
+
+    pmcs::PauseHudState st{};
+    st.tab = pmcs::PauseTab::Items;
+    st.tabDisabled = tabDisabled;
+    st.modalOpen = modal;
+    st.itemsSubTab = subTab;
+    st.itemsHasFocus = false;
+    st.itemsCanInspect = focusSlot && (ld8(focusSlot + 0x10Cu) == 0u);
+    st.active = true;
+    publish_pause_state(st, frame);
+    return focusSlot;
+}
+
+extern "C" void pmcs_pause_items_set_pane(unsigned pane) {
+    if (!pane) return;
+    const float px = ldf32(pane + 0xA8u);
+    const float py = ldf32(pane + 0xACu);
+    if (!std::isfinite(px) || !std::isfinite(py) || std::fabs(px) > 640.0f || std::fabs(py) > 360.0f)
+        return;
+    const float itemX = 640.0f + px;
+    const float itemY = 360.0f - py;
+    if (itemY < 110.0f || itemY > 700.0f) return;
+    const float pw = ldf32(pane + 0xB8u);
+    const float ph = ldf32(pane + 0xBCu);
+    const bool validSize = std::isfinite(pw) && pw >= 120.0f && pw <= 640.0f &&
+                           std::isfinite(ph) && ph >= 48.0f && ph <= 180.0f;
+    std::lock_guard<std::mutex> lk(g_pause_mu);
+    if (g_pause_state.tab == pmcs::PauseTab::Items && !g_pause_state.modalOpen) {
+        g_pause_state.itemX = itemX;
+        g_pause_state.itemY = itemY;
+        g_pause_state.itemW = validSize ? pw : 510.0f;
+        g_pause_state.itemH = validSize ? ph : 96.0f;
+        g_pause_state.itemsHasFocus = true;
+    }
+}
+
+// Manual is updated only while the help tab is active, including when
+// reached by a native touch or shoulder button.
+extern "C" void pmcs_manual_tick(Cpu*, unsigned page) {
+    const uint64_t frame = render::frame_count();
+    const bool mainHelp = page && (ld32(page + 0x208u) == 0u);
+    helpUntil.store(mainHelp ? frame + 1u : 0u);
+    const uint32_t menu = ld32(0x100B5F6Cu);
+    const uint32_t tabBar = menu ? ld32(menu + 0x18u) : 0u;
+    const uint32_t tabDisabled = tabBar ? ld32(tabBar + 0xE0u) : 0x1Fu;
+    g_pause_tab.store(uint8_t(pmcs::PauseTab::Help), std::memory_order_relaxed);
+    g_pause_modal.store(false, std::memory_order_relaxed);
+    const uint32_t keys = g_pause_presses.exchange(0u, std::memory_order_relaxed);
+    pause_try_switch_tab(3, keys, mainHelp);
+    pmcs::PauseHudState st{};
+    st.tab = pmcs::PauseTab::Help;
+    st.tabDisabled = tabDisabled;
+    st.active = true;
+    publish_pause_state(st, frame);
+}
+
+static bool help_tab_hit(float x,float y) {
+    return y<92.f || (x<120.f && y<120.f); // X extends below the tabs
+}
+
+// CNFP01 runs the field controller even behind Title and file selection.
+// 024400C0 marks that preview before loading AD_Town. 022B5848 unloads
+// the field before 02440C0C clears the preview flag.
+enum class FieldMenu { Blocked, Ready, Open };
+static FieldMenu field_menu() {
+    const auto field=ld32(0x100b5eec);
+    if (!field || ld8(field+0x68) || !ld8(field+0x54)) return FieldMenu::Blocked;
+    switch (ld32(field+0x38)) {
+        case 11: return FieldMenu::Ready; // interactive field update (022B3638)
+        case 29: case 30: return FieldMenu::Open; // opening and running the menu
+        default: return FieldMenu::Blocked;
+    }
+}
+
+bool pmcs::state::field_ready() {
+    return field_menu()==FieldMenu::Ready && !worldMenu && traceUntil.load()<render::frame_count();
+}
+
+void pmcs::state::reset_controls() {
+    traceUntil=0; menuUntil=0; scissors=0; menuSession=0;
+    worldPress=0; worldReady=0; worldMenu=false; helpUntil=0;
+    g_items_slot=0; g_items_last_subtab=0xFFu;
+    clear_pause_state();
+    std::lock_guard<std::mutex> lk(g_battle_mu);
+    g_battle_until=0;
+    g_battle_state={};
+    g_battle_talk={};
+    g_battle_epoch.fetch_add(1u, std::memory_order_relaxed);
+}
+
+extern "C" int pmcs_menu_request() {
+    const auto until = menuUntil.exchange(0);
+    if (!until || render::frame_count() > until || field_menu()!=FieldMenu::Ready) return 0;
+    menuSession.store(render::frame_count()+pmcs::frames_from_30hz(90));
+    TRACE("[pmcs] field menu requested");
+    return 1;
+}
+
+static void touch(uint32_t status,float x,float y) {
+    for (uint32_t off : {0x52u,0x5au,0x62u}) {
+        st16(status+off,uint16_t(92.f+std::ceil(3883.f*x/1280.f)));
+        st16(status+off+2,uint16_t(3841.f-std::ceil(3694.f*y/720.f)));
+        st16(status+off+4,1);
+        st16(status+off+6,0);
+    }
+}
+
+extern "C" void __real_imp_vpad_VPADRead(Cpu*);
+extern "C" void __wrap_imp_vpad_VPADRead(Cpu* c) {
+    const uint32_t status=arg(c,1);
+    __real_imp_vpad_VPADRead(c);
+    if (!status || c->r[3]!=1) return;
+    const uint32_t rawHold=ld32(status+0);
+    const uint32_t rawTrig=ld32(status+4);
+    const uint32_t rawRel=ld32(status+8);
+    (void)rawTrig; (void)rawRel;
+    constexpr uint32_t buttons[]={input::kPlus,input::kStickL,input::kStickR,input::kMinus,0};
+    const auto button=buttons[pmcs::menu_key()];
+    const auto frame = render::frame_count();
+    const auto field=field_menu();
+    if (field!=FieldMenu::Ready) menuUntil.store(0);
+    const bool world=frame && frame<=worldReady.load() && field==FieldMenu::Blocked;
+    if (!world) worldPress.store(0);
+    if (field!=FieldMenu::Blocked) worldMenu.store(false);
+    if (field!=FieldMenu::Open && !worldMenu.load()) menuSession.store(0);
+    if (button) {
+        if (ld32(status+4) & button) {
+            if (field==FieldMenu::Ready) menuUntil.store(frame + pmcs::frames_from_30hz(3));
+            else if (world) worldPress.store(frame + pmcs::frames_from_30hz(2));
+            else TRACE("[pmcs] field menu blocked at frame %llu",(unsigned long long)frame);
+        }
+        for (uint32_t off : {0u,4u,8u}) st32(status+off,ld32(status+off)&~button);
+    }
+
+    static thread_local uint64_t last=0;
+    static thread_local float x=0, y=0;
+    static thread_local bool menuOpen=false;
+    static thread_local bool prevConfirm=false;
+    static thread_local unsigned epoch=0;
+    if (epoch!=pmcs::state::generation) {
+        epoch=pmcs::state::generation;
+        last=0; x=y=0; menuOpen=false; prevConfirm=false;
+    }
+    const auto session=menuSession.load();
+    const auto menu=session ? ld32(0x100b5f6c) : 0;
+    if (pmcs::shop_input(status)) {
+        prevConfirm=false;
+        clear_pause_state();
+        return;
+    }
+    if (worldMenu.load() && (!menu || !ld32(menu) || !ld8(menu+0x24))) {
+        worldMenu.store(false);
+        menuSession.store(0);
+    }
+    if(menu && frame && (field==FieldMenu::Open || worldMenu.load()) && ld32(menu)==2) {
+        prevConfirm=false;
+        menuSession.store(frame+1);
+        if(!menuOpen) {
+            menuOpen=true;
+            LOG("[Plus] Menue geoeffnet");
+        }
+        const bool help=pmcs::help_visible();
+        if(ld16(status+0x56)) {
+            const float mx=std::clamp((ld16(status+0x52)-92.f)*1280/3883,0.f,1279.f);
+            const float my=std::clamp((3841.f-ld16(status+0x54))*720/3694,0.f,719.f);
+            if(help && !help_tab_hit(mx,my)) {
+                for(uint32_t off:{0x52u,0x5au,0x62u}) st16(status+off+4,0);
+            }
+            g_pause_dir.store(0u, std::memory_order_relaxed);
+            return;
+        }
+        if (g_pause_modal.load(std::memory_order_relaxed)) {
+            g_pause_dir.store(0u, std::memory_order_relaxed);
+            g_pause_presses.store(0u, std::memory_order_relaxed);
+            return;
+        }
+        const uint32_t held=ld32(status+0u), pressed=ld32(status+4u);
+        g_pause_presses.fetch_or(pressed & (input::kL|input::kZL|input::kR|input::kZR|input::kA|input::kX|input::kY),
+                                 std::memory_order_relaxed);
+        uint32_t dir = held & (input::kLeft|input::kRight|input::kUp|input::kDown);
+        const float lx=ldf32(status+12), ly=ldf32(status+16);
+        if (!dir && std::max(std::abs(lx), std::abs(ly)) > .52f)
+            dir = std::abs(lx) > std::abs(ly) ? (lx > 0 ? input::kRight : input::kLeft)
+                                              : (ly > 0 ? input::kUp : input::kDown);
+        g_pause_dir.store(dir & (~dir + 1u), std::memory_order_relaxed);
+        const auto tab = static_cast<pmcs::PauseTab>(g_pause_tab.load(std::memory_order_relaxed));
+        if (tab == pmcs::PauseTab::Cards) {
+            constexpr uint32_t stripCards = input::kA|input::kX|input::kY|input::kL|input::kR|
+                                            input::kZL|input::kZR|input::kUp|input::kDown|0x18000000u;
+            for (uint32_t off:{0u,4u,8u}) st32(status+off, ld32(status+off)&~stripCards);
+            stf32(status+16, 0.f);
+        } else {
+            constexpr uint32_t stripAll = input::kA|input::kX|input::kY|input::kL|input::kR|
+                                          input::kZL|input::kZR|input::kUp|input::kDown|
+                                          input::kLeft|input::kRight|0x3C000000u;
+            for (uint32_t off:{0u,4u,8u}) st32(status+off, ld32(status+off)&~stripAll);
+            stf32(status+12, 0.f);
+            stf32(status+16, 0.f);
+        }
+        return;
+    }
+    if(session && frame>session) menuSession.store(0);
+    helpUntil.store(0);
+    if(menuOpen) {
+        menuOpen=false;
+        clear_pause_state();
+        LOG("[Plus] Menue geschlossen");
+        last=0;
+    }
+
+    // Battle card phase controls:
+    // - Disable Left Stick Up/Down so scrolling cards never confirms/cancels.
+    // - R (and +) advances phase (Carta lista when selectedCount > 0, Color listo, Throw).
+    // - A (and R/+) launches in Throw phase.
+    // - Preserve L/R for Battle Spin when selectedCount == 0 in Select.
+    pmcs::BattleHudState bs{};
+    if (pmcs::battle_hud_state(bs) && bs.substate == 2u && !bs.opponentsOpen && !bs.detailsOpen) {
+        const bool isSelect = (bs.phase == pmcs::BattlePhase::SelectBasic || bs.phase == pmcs::BattlePhase::SelectAdvanced);
+        const bool isPaint = (bs.phase == pmcs::BattlePhase::Paint);
+        const bool isThrow = (bs.phase == pmcs::BattlePhase::Throw);
+        const bool canAdvanceWithR = (isSelect && bs.selectedCount > 0u) || isPaint || isThrow;
+        const bool canAdvanceWithPlus = (isSelect && bs.selectedCount > 0u) || isPaint || isThrow;
+        const bool canLaunchWithA = isThrow;
+
+        const bool confirmHold = (canAdvanceWithPlus && (rawHold & input::kPlus)) ||
+                                 (canAdvanceWithR && (rawHold & input::kR)) ||
+                                 (canLaunchWithA && (rawHold & input::kA));
+        const bool confirmTrig = confirmHold && !prevConfirm;
+        const bool confirmRel = !confirmHold && prevConfirm;
+        prevConfirm = confirmHold;
+
+        uint32_t clearMask = 0x18000000u;  // L-Stick Up | L-Stick Down
+        if (canAdvanceWithR) clearMask |= input::kR;
+        if (canAdvanceWithPlus) clearMask |= input::kPlus;
+        if (canLaunchWithA) clearMask |= input::kA;
+
+        for (uint32_t off : {0u, 4u, 8u}) st32(status + off, ld32(status + off) & ~clearMask);
+        stf32(status + 0x10u, 0.0f);  // leftStick.y = 0 (preserve leftStick.x for card scrolling)
+
+        if (confirmHold) st32(status + 0u, ld32(status + 0u) | 0x10000000u);
+        if (confirmTrig) st32(status + 4u, ld32(status + 4u) | 0x10000000u);
+        if (confirmRel)  st32(status + 8u, ld32(status + 8u) | 0x10000000u);
+        return;
+    }
+    prevConfirm = false;
+
+    const float ax=ldf32(status+0x14), ay=ldf32(status+0x18);
+    const float magnitude=std::hypot(ax,ay);
+    const auto point=scissors.load();
+    if(!frame || frame>traceUntil.load() || !point || ld16(status+0x56) || !(magnitude>.18f)) {
+        last=0;
+        return;
+    }
+    const float sx=float(point&4095), sy=float((point>>12)&4095);
+    if(!last || frame-last>pmcs::frames_from_30hz(3)) {
+        x=sx; y=sy;
+        TRACE("[pmcs] scissors contact %.1f %.1f",x,y);
+    } else {
+        // Limit lead over the game's accepted point so an overshoot at
+        // a corner cannot leave the touch far away from the scissors.
+        const float speed=float(frame-last)*9.f*pmcs::ui_frame_scale()*(std::min(magnitude,1.f)-.18f)/(.82f*magnitude);
+        x=std::clamp(sx+std::clamp(x-sx,-24.f,24.f)+speed*ax,0.f,1279.f);
+        y=std::clamp(sy+std::clamp(y-sy,-24.f,24.f)-speed*ay,0.f,719.f);
+    }
+    last=frame;
+    touch(status,x,y);
+}

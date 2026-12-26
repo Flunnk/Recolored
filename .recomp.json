@@ -1,0 +1,11 @@
+{
+  "$schema": "https://recomp.fyi",
+  "game": "Paper Mario: Color Splash",
+  "wikidata": "Q23001679",
+  "system": "WiiU",
+  "type": "recomp",
+  "status": "playable",
+  "targets": ["Windows"],
+  "maintainers": ["Flunnk"],
+  "notes": "Recolored v0.1.0-beta — Windows x64 + Vulkan static recompilation of Paper Mario: Color Splash (CNFE01 USA & CNFP01 EUR), forked from Kaito-Shirakumo/Project-Lumen-Etherion (v1.0.0) and based on ZeldaWWHDRecomp."
+}
