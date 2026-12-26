@@ -9,7 +9,7 @@
 </p>
 
 > [!NOTE]
-> **Project Status: Early Beta Pre-Release (`v0.1.0-beta`)** — Available as a source-only pre-release while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
+> **Project Status: Early Beta Pre-Release (`v0.1.0-beta`)** — Available as a portable Windows package and source code while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
 
 A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: Color Splash*** (Wii U), focused on **USA (`CNFE01`)** support (while maintaining **EUR `CNFP01`** address mappings), **True Native High Framerate (30–240+ FPS)**, **Full Save States**, **single-screen controller + hybrid mouse usability**, and major **CPU/Vulkan performance & stutter optimizations**.
 
@@ -22,7 +22,7 @@ A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: C
 > * **AI-Assisted Development:** Developed and audited with assistance from **Google Antigravity** and **ChatGPT Codex**.
 
 > [!CAUTION]
-> **Legal Notice — Source-Only Repository**
+> **Game files required**
 >
 > This repository contains **no copyrighted Nintendo game files, ROMs, keys, shader caches, or compiled game executables** (previous upstream `sdk/pmcs/bin/pmcs-v*.exe` blobs have been excluded from this repository's clean history). You must supply your own legally dumped, extracted Loadiine copy of *Paper Mario: Color Splash* to build and run Recolored.
 
@@ -94,6 +94,17 @@ A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: C
 | **Overlay & Save States** | `F1` or `Esc` | Open / close Recolored Settings overlay |
 | **Save States (`CNFE01`)** | `Shift + F1..F5` | Save to slots 1–5 (interactive field only) |
 | **Save States (`CNFE01`)** | `F6` / `F2..F5` | Load slot 1 / slots 2–5 (from Title or same field) |
+
+---
+
+## Portable setup for Windows x64
+
+1. Download [Recolored-v0.1.0-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/Recolored-v0.1.0-beta-windows-x86_64.zip) and [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/SHA256SUMS.txt). Compare the checksum with `Get-FileHash .\Recolored-v0.1.0-beta-windows-x86_64.zip` in PowerShell.
+2. Extract the entire ZIP to a writable folder. Run **Paper Mario Color Splash Recompiled.exe** and select your own extracted game folder with `code/main.rpx`, `content/` and `meta/`.
+3. Setup checks the USA (CNFE01) or EUR (CNFP01) build, downloads and verifies LLVM-MinGW (182 MiB) and builds the game locally. Allow several minutes, then select **Play**. A Vulkan-capable GPU and driver are required.
+4. Keep the game folder in place. Open the same launcher to play again or hold Shift while opening it to repair. The executable, saves, settings and build log stay under `data-pmcs/`.
+
+To produce the ZIP and checksums from a developer checkout, install the build prerequisites below, CMake and Git. Run `python tools/package_release.py` from the project root. This builds both host variants without game data and writes the files to `build/release/`.
 
 ---
 

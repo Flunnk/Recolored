@@ -13,6 +13,7 @@ os.chdir(Path(__file__).resolve().parents[1])
 title = "Paper Mario Color Splash Recompiled"
 exe = title + ".exe"
 # Use distinct Windows application names for the GUI and Vulkan process.
+sys.path.insert(0, str(Path("tools").resolve()))
 from installer import pmcs_setup
 game_exe = Path(pmcs_setup.EXE).name
 preview = "--state-preview" in sys.argv
@@ -22,24 +23,43 @@ bin_dir = out / "bin"
 build = preview_dir / "work" if preview else Path("build/pmcs")
 gen = preview_dir / "gen" if preview else Path("build/gen")
 sdk = json.loads(Path("sdk/manifest.json").read_text())
-game = next((p for p in Path(".").iterdir()
+release_host = "--release-host" in sys.argv
+player = "--build-game" in sys.argv
+if release_host:
+    # The packaging pass never reads an RPX or the developer's installation.
+    BUILD_NAME, sdk["version"] = sys.argv[2:]
+    if BUILD_NAME not in ("CNFE01", "CNFP01"):
+        sys.exit("Unsupported host region")
+    build = Path("build/release-host") / BUILD_NAME
+    gen = build / "include"
+    out = build
+    bin_dir = build / "bin"
+    exe = (build / exe).as_posix()
+elif player:
+    game, build, toolchain = map(Path, sys.argv[2:])
+    gen, bin_dir = build / "gen", build / "bin"
+else:
+    game = next((p for p in Path(".").iterdir()
              if (p / "code/main.rpx").is_file() and (p / "meta/meta.xml").is_file()
              and (p / "content").is_dir() and p.name.lower().startswith("paper mario color splash")), None)
-if os.getenv("PMCS_GAME_DIR"):
-    game = Path(os.environ["PMCS_GAME_DIR"])
-if not game and Path("data-pmcs/install.json").is_file():
-    game = Path("data-pmcs") / json.loads(Path("data-pmcs/install.json").read_text())["game_dir"]
-if not game or not (game / "code/main.rpx").is_file():
-    sys.exit("Set PMCS_GAME_DIR to the extracted game folder containing code/main.rpx, content and meta.")
-toolchain = Path("data/toolchain") / (sdk["toolchain"]+"-ucrt-x86_64") / "bin"
+    if os.getenv("PMCS_GAME_DIR"):
+        game = Path(os.environ["PMCS_GAME_DIR"])
+    if not game and Path("data-pmcs/install.json").is_file():
+        game = Path("data-pmcs") / json.loads(Path("data-pmcs/install.json").read_text())["game_dir"]
+    if not game or not (game / "code/main.rpx").is_file():
+        sys.exit("Set PMCS_GAME_DIR to the extracted game folder containing code/main.rpx, content and meta.")
+if not player:
+    toolchain = Path("data/toolchain") / (sdk["toolchain"]+"-ucrt-x86_64") / "bin"
 os.environ["PATH"] = str(toolchain.resolve()) + os.pathsep + os.environ["PATH"]
 cc = "x86_64-w64-mingw32-clang"
 cxx = cc + "++"
+if player:
+    cc, cxx = (toolchain / (name + ".exe") for name in (cc, cxx))
 headers = Path(os.environ.get("SDL3_INCLUDE", "sdk/include"))
 vk_headers = Path(os.environ.get("VULKAN_INCLUDE", Path(os.environ.get("VULKAN_SDK","sdk")) / "Include"))
-if not (vk_headers / "vulkan/vulkan.h").is_file():
+if not player and not (vk_headers / "vulkan/vulkan.h").is_file():
     sys.exit("Set VULKAN_INCLUDE to the directory containing vulkan/vulkan.h")
-if not (headers / "SDL3/SDL.h").exists():
+if not player and not (headers / "SDL3/SDL.h").exists():
     sys.exit("Set SDL3_INCLUDE to the directory containing SDL3/SDL.h")
 for directory in (bin_dir, build, gen):
     directory.mkdir(parents=True,exist_ok=True)
@@ -47,7 +67,8 @@ for directory in (bin_dir, build, gen):
 def run(*cmd):
     sp.run(cmd,check=True)
 
-BUILD_NAME = "CNFP01"
+if not release_host:
+    BUILD_NAME = "CNFP01"
 
 def pmcs_delta(addr):
     if BUILD_NAME != "CNFE01":
@@ -135,8 +156,11 @@ def resource(kind):
     text = Path("cmake/windows/app.rc.in").read_text()
     text = text.replace("Wind Waker HD Recomp",title).replace(
         "Native PC port; contains no game files or game code.", f"{BUILD_NAME} local build.")
-    fields = dict(ORIGINAL=exe if kind == "gui" else game_exe, INTERNAL=title, DESCRIPTION=title,
-                  VERSION_STRING=sdk["version"], VERSION_COMMAS="0,6,2,0",
+    if release_host:
+        text = text.replace("https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp", "https://github.com/Flunnk/Recolored")
+        text = text.replace(f"{BUILD_NAME} local build.", "Recolored for Windows x64.")
+    fields = dict(ORIGINAL=Path(exe).name if kind == "gui" else game_exe, INTERNAL=title, DESCRIPTION=title,
+                  VERSION_STRING=sdk["version"], VERSION_COMMAS=",".join(re.findall(r"\d+", sdk["version"])[:3] + ["0"]),
                   MANIFEST_LINE=f'1 24 "cmake/windows/{kind}.manifest"')
     for key, value in fields.items():
         text = text.replace("@WWHD_RC_"+key+"@",value)
@@ -1123,9 +1147,12 @@ def patch_guest():
     return tuple(flush_gen(touched))
 
 # Detect legacy WWHD f_XXXXXXXX symbol collisions dynamically
-link_template = [a.replace("{sdk}", "sdk") for a in sdk["link"]]
-_sdk_refs_txt = sp.check_output(["llvm-nm", "-u", *[x for x in link_template if x.endswith(".obj")]], text=True)
-_sdk_legacy_syms = sorted(set(re.findall(r"\bU (f_([0-9A-F]{8})(?:_orig)?)\b", _sdk_refs_txt)))
+if not player:
+    link_template = [a.replace("{sdk}", "sdk") for a in sdk["link"]]
+    _sdk_refs_txt = sp.check_output(["llvm-nm", "-u", *[x for x in link_template if x.endswith(".obj")]], text=True)
+    _sdk_legacy_syms = sorted(set(re.findall(r"\bU (f_([0-9A-F]{8})(?:_orig)?)\b", _sdk_refs_txt)))
+else:
+    _sdk_legacy_syms = sdk["legacy_symbols"]
 _guest_opt = os.environ.get("PMCS_GUEST_OPT", "-O3")
 
 # All EUR instruction addresses patched by patch_things / patch_events / patch_guest.
@@ -1178,7 +1205,7 @@ _PATCHED_EUR_SITES = [
 
 host_only = "--host-only" in sys.argv
 runtime_only = "--runtime-only" in sys.argv
-if not runtime_only and not host_only:
+if not release_host and not runtime_only and not host_only:
     sys.path.insert(0, str(Path("tools/recomp").resolve()))
     import builds as _game_builds
     _detected = _game_builds.identify(str(game / "code/main.rpx"))
@@ -1199,19 +1226,23 @@ if not runtime_only and not host_only:
         ]
     run(*recomp_cmd)
 
-report_text = (gen / "report.txt").read_text()
-m_build = re.search(r"build: (CNFP01|CNFE01) ", report_text)
-if not m_build:
-    sys.exit("Unexpected RPX build in build/gen/report.txt:\n" + report_text[:300])
-BUILD_NAME = m_build.group(1)
-print(f"[build_pmcs] Building {BUILD_NAME} (guest {_guest_opt}, PPC_NO_TRACE=1) from {game}", flush=True)
+if not release_host:
+    report_text = (gen / "report.txt").read_text()
+    m_build = re.search(r"build: (CNFP01|CNFE01) ", report_text)
+    if not m_build:
+        sys.exit("Unexpected RPX build in build/gen/report.txt:\n" + report_text[:300])
+    BUILD_NAME = m_build.group(1)
+    print(f"[build_pmcs] Building {BUILD_NAME} (guest {_guest_opt}, PPC_NO_TRACE=1) from {game}", flush=True)
 
-# Find any guest function names in build/gen/funcs.h that collide with legacy SDK symbols
-funcs_h = (gen / "funcs.h").read_text()
-defined_guest = set(re.findall(r"\bvoid (f_[0-9A-F]{8})\(Cpu\*", funcs_h))
-collision_defines = [f"-D{name}=pmcs_{addr}" for name, addr in _sdk_legacy_syms if name in defined_guest]
-if collision_defines:
-    print("[build_pmcs] Renaming colliding guest symbols:", collision_defines, flush=True)
+    # Find any guest function names in build/gen/funcs.h that collide with legacy SDK symbols
+    funcs_h = (gen / "funcs.h").read_text()
+    defined_guest = set(re.findall(r"\bvoid (f_[0-9A-F]{8})\(Cpu\*", funcs_h))
+    collision_defines = [f"-D{name}=pmcs_{addr}" for name, addr in _sdk_legacy_syms if name in defined_guest]
+    if collision_defines:
+        print("[build_pmcs] Renaming colliding guest symbols:", collision_defines, flush=True)
+
+else:
+    collision_defines = []
 
 host_obj_dir = build / "obj" / BUILD_NAME
 guest_obj_dir = build / "guest" / BUILD_NAME
@@ -1254,11 +1285,18 @@ if host_only and BUILD_NAME == "CNFE01":
     compile_guest(boundary)
     for unit in title_units:
         compile_guest(unit)
-elif not host_only:
+elif not host_only and not release_host:
     if not runtime_only:
         patch_guest()
+        sources = sorted(gen.glob("*.c"))
+        if player:
+            print(f"PMCS_COMPILE 0 {len(sources)}", flush=True)
         with concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 2)) as pool:
-            list(pool.map(compile_guest, sorted(gen.glob("*.c"))))
+            jobs = [pool.submit(compile_guest, src) for src in sources]
+            for n, job in enumerate(concurrent.futures.as_completed(jobs), 1):
+                job.result()
+                if player:
+                    print(f"PMCS_COMPILE {n} {len(sources)}", flush=True)
     else:
         changed = set(patch_guest())
         if BUILD_NAME == "CNFE01":
@@ -1269,6 +1307,19 @@ elif not host_only:
         if to_build:
             with concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 2)) as pool:
                 list(pool.map(compile_guest, to_build))
+
+if player:
+    # Only the player's freshly generated objects enter this link. Keep all
+    # paths quoted in the response file, including non-ASCII install paths.
+    print("PMCS_LINK", flush=True)
+    link = list(sdk["regions"][BUILD_NAME])
+    link[link.index("{out}")] = (bin_dir / game_exe).as_posix()
+    pos = link.index("{gamecode}")
+    link[pos:pos + 1] = [guest_obj_path(src).as_posix() for src in sources]
+    rsp = build / "link.rsp"
+    rsp.write_text("\n".join(f'"{arg}"' for arg in link), encoding="utf-8")
+    run(cxx, "@" + str(rsp))
+    sys.exit(0)
 
 for name in ("object","piece"):
     run("cmake","-DDIR="+str(Path(f"runtime/assets/game_{name}s").resolve()),
@@ -1399,7 +1450,8 @@ with concurrent.futures.ThreadPoolExecutor(min(8, os.cpu_count() or 2)) as pool:
 if not preview:
     run(cxx,"-static","-mwindows",*objects[len(runtime):],resource("gui"),
         "sdk/lib/libimgui.a","sdk/lib/libSDL3.dll.a","-o",exe)
-    shutil.copy2("sdk/runtime/SDL3.dll","SDL3.dll")
+    if not release_host:
+        shutil.copy2("sdk/runtime/SDL3.dll","SDL3.dll")
 link = list(link_template)
 for name,obj in zip(replacements,objects):
     link[link.index("sdk/obj/runtime_src_"+name.replace("/","_")+".cpp.obj")] = obj
@@ -1420,9 +1472,9 @@ if optional:
     archive.unlink(missing_ok=True)
     run("llvm-ar","rcs",archive,*(support.get(a,a) for a in optional))
     link = [a for a in link if a not in optional] + [archive.as_posix()]
-guest = [guest_obj_path(f).as_posix() for f in sorted(gen.glob("*.c"))]
-link[link.index("{gamecode}")] = " ".join(guest+objects[len(replacements):len(runtime)]+[(build/"legacy.o").as_posix()])
-link[link.index("{out}")] = '"'+(bin_dir/game_exe).as_posix()+'"'
+host_pos = link.index("{gamecode}") + 1
+link[host_pos:host_pos] = (
+    objects[len(replacements):len(runtime)] + [(build/"legacy.o").as_posix()])
 for name in ["imp_vpad_VPADRead","imp_gx2_GX2DrawEx","SDL_CreateWindow","SDL_SetWindowTitle"]:
     link.append("-Wl,--wrap="+name)
 rsp = build/"link.rsp"
@@ -1435,6 +1487,19 @@ elif _host_pgo == "use" and _host_lto:
     link.append(f"-fprofile-use={_pgo_data.as_posix()}")
 if BUILD_NAME == "CNFE01":
     link.append("-lcrypt32")
+if release_host:
+    # Replace the upstream SDK's version in logs and --build-identity.
+    info = build / "build_info.cpp"
+    run("cmake", "-DSRC=" + Path.cwd().as_posix(), "-DOUT=" + info.resolve().as_posix(),
+        "-DVERSION=" + sdk["version"], "-P", "cmake/BuildInfo.cmake")
+    run(cxx, "-Iruntime/src", "-c", info, "-o", build / "build_info.o")
+    link[link.index("sdk/obj/generated_build_info.cpp.obj")] = (build / "build_info.o").as_posix()
+    (build / "host.json").write_text(json.dumps(dict(
+        link=link, legacy_symbols=_sdk_legacy_syms,
+        toolchain=sdk["toolchain"], version=sdk["version"]), indent=2))
+    sys.exit(0)
+link[link.index("{gamecode}")] = " ".join(guest_obj_path(f).as_posix() for f in sorted(gen.glob("*.c")))
+link[link.index("{out}")] = '"'+(bin_dir/game_exe).as_posix()+'"'
 rsp.write_text(" ".join(link))
 run(cxx,"@"+str(rsp))
 for f in sdk["runtime_files"]:

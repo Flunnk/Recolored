@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
+import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 
@@ -40,7 +42,15 @@ def validate(path, digest):
         ids.update(values)
     if len(ids) != 1:
         raise ValueError("The title IDs in code/app.xml and meta/meta.xml do not match.")
-    if hashlib.sha256(rpx.read_bytes()).hexdigest() != digest:
+    actual = hashlib.sha256(rpx.read_bytes()).hexdigest()
+    if digest is None:
+        from builds import by_sha256
+        region = by_sha256(actual)
+        if not region or region.name not in ("CNFE01", "CNFP01"):
+            raise ValueError("Unsupported main.rpx. Use an unmodified USA (CNFE01) or EUR (CNFP01) dump.")
+        if region.title_id not in ids:
+            raise ValueError(f"The title ID does not match the {region.name} main.rpx.")
+    elif actual != digest:
         raise ValueError("This main.rpx differs from the compiled PMCS build. Use the matching dump for this executable.")
     return root, ids.pop()
 
@@ -51,7 +61,7 @@ def publish(dest, source=None, state=None):
         if source is not None:
             shutil.copyfile(source, stage)
         else:
-            stage.write_text(json.dumps(state, indent=2), encoding="utf-8")
+            stage.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
         stage.replace(dest)
     finally:
         stage.unlink(missing_ok=True)
@@ -78,13 +88,65 @@ def install(package, data, game, title_id, version):
     return dict(state, exe=str(data / EXE))
 
 
-def wizard(pkg, data, emit):
-    pkg, data = Path(pkg), Path(data).resolve()
+def build_game(pkg, data, game, tid, manifest, emit, compiler):
+    steps = [("compiler", "Prepare LLVM-MinGW"), ("translate", "Translate main.rpx"),
+             ("compile", "Compile game code"), ("app", "Link and verify Recolored")]
+    emit(dict(event="plan", steps=[dict(id=k, title=v) for k, v in steps]))
+    emit(dict(event="step", id="compiler"))
+    data.mkdir(parents=True, exist_ok=True)
+    toolchain = compiler(manifest["toolchain"], data)
+    emit(dict(event="step", id="translate"))
+    with tempfile.TemporaryDirectory(prefix="build-", dir=data) as tmp:
+        work = Path(tmp)
+        cmd = [sys.executable, "-X", "utf8", "-u", str(pkg / "tools/build_pmcs.py"),
+               "--build-game", str(game), tmp, str(toolchain)]
+        log = data / "build.log"
+        with log.open("w", encoding="utf-8") as output, subprocess.Popen(
+                cmd, cwd=pkg, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            for line in child.stdout:
+                output.write(line)
+                output.flush()
+                if line.startswith("PMCS_COMPILE "):
+                    _, done, total = line.split()
+                    if done == "0":
+                        emit(dict(event="step", id="compile"))
+                    emit(dict(event="progress", done=int(done), total=int(total), detail=f"{done}/{total}"))
+                elif line.strip() == "PMCS_LINK":
+                    emit(dict(event="step", id="app"))
+                else:
+                    emit(dict(event="log", text=line.rstrip()))
+        if child.returncode:
+            raise ValueError(f"Local build failed. See {log} for details.")
+        # Stage only the finished binary and its runtime dependencies. Never
+        # publish generated sources, object files or a failed installation.
+        stage = work / "app"
+        (stage / "bin").mkdir(parents=True)
+        (work / EXE).replace(stage / EXE)
+        for dll in ("SDL3.dll", "libusb-1.0.dll"):
+            shutil.copyfile(pkg / "sdk/runtime" / dll, stage / "bin" / dll)
+        shutil.copyfile(pkg / "portable.txt", stage / "bin/portable.txt")
+        sci = Path("runtime/assets/sci/language.txt")
+        (stage / sci).parent.mkdir(parents=True)
+        shutil.copyfile(pkg / sci, stage / sci)
+        result = subprocess.run([stage / EXE, "--build-identity"], cwd=stage,
+                                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode:
+            raise ValueError(f"Recolored failed its startup check ({result.returncode}).")
+        if json.loads(result.stdout).get("version") != manifest["version"]:
+            raise ValueError("Wrong runtime version. Extract the complete release ZIP again.")
+        return install(stage, data, game, tid, manifest["version"])
+
+
+def wizard(pkg, data, emit, compiler=None):
+    pkg, data = Path(pkg).resolve(), Path(data).resolve()
     package = pkg / "sdk/pmcs"
     try:
-        version = json.loads((pkg / "sdk/manifest.json").read_text(encoding="utf-8"))["version"]
-        digest = (package / "rpx.sha256").read_text().strip()
-        if not (package / EXE).is_file():
+        manifest = json.loads((pkg / "sdk/manifest.json").read_text(encoding="utf-8"))
+        version = manifest["version"]
+        portable_build = "regions" in manifest
+        digest = None if portable_build else (package / "rpx.sha256").read_text().strip()
+        if not portable_build and not (package / EXE).is_file():
             raise ValueError("Missing PMCS runtime in sdk/pmcs. Rebuild the local Windows package.")
     except (OSError, ValueError, KeyError) as error:
         emit(dict(event="fatal", message=str(error)))
@@ -114,8 +176,10 @@ def wizard(pkg, data, emit):
             if cmd == "probe":
                 reply.update(kind="folder", path=str(game), title="Paper Mario: Color Splash", in_place=True)
             elif cmd == "install":
-                emit(dict(event="plan", steps=[dict(id="runtime", title="Install Paper Mario: Color Splash Recompiled")]))
-                installed = install(package, data, game, tid, version)
+                if portable_build:
+                    installed = build_game(pkg, data, game, tid, manifest, emit, compiler)
+                else:
+                    installed = install(package, data, game, tid, version)
                 reply.update(installed, data_dir=str(data))
             else:
                 raise ValueError("Unsupported setup request.")

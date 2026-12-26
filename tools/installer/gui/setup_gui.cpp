@@ -1215,7 +1215,7 @@ static std::string home_folder() { return A.portable && !A.package.empty() ? A.p
 static void screen_welcome() {
     page_header("Welcome", "Paper Mario Color Splash Recompiled, native PC port " + A.version);
     ImGui::TextWrapped("Choose your extracted Paper Mario: Color Splash folder. The game files stay in place.");
-    muted("Setup installs the local recompiled version in " + A.data_dir + " and keeps existing saves and settings.");
+    muted("First setup downloads LLVM-MinGW (182 MiB) and builds the game on your PC. This can take several minutes. Saves and settings stay in " + A.data_dir + ".");
     int b = footer({"Quit", "Continue"}, 1);
     if (b == 0) A.exit_code = 0;
     if (b == 1) go(Screen::Source);
@@ -1244,7 +1244,7 @@ static void screen_menu() {
 
 static void screen_source() {
     page_header("Choose your game", "Paper Mario: Color Splash Recompiled");
-    ImGui::TextWrapped("Select the extracted Wii U folder containing code/main.rpx, content and meta.");
+    ImGui::TextWrapped("Choose your USA (CNFE01) or EUR (CNFP01) folder containing code/main.rpx, content and meta.");
     if (button("Choose extracted game folder...", ImVec2(320, 0), A.source_path.empty(), !busy())) choose_folder("source");
     ImGui::Spacing();
     if (!A.source_path.empty()) {

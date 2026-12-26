@@ -9,7 +9,7 @@
 </p>
 
 > [!NOTE]
-> **Estado del proyecto: Pre-release beta temprana (`v0.1.0-beta`)** — Disponible como *pre-release* únicamente de código fuente mientras continúa el *playtest* (el inicio del juego, combates y controles ya funcionan bien, mientras que jefes, cartas Cosa, recortes avanzados y minijuegos aún requieren más pruebas).
+> **Estado del proyecto: Pre-release beta temprana (`v0.1.0-beta`)** — Disponible como paquete portátil para Windows y como código fuente mientras continúan las pruebas (el inicio del juego, combates y controles ya funcionan bien, mientras que jefes, cartas Cosa, recortes avanzados y minijuegos aún requieren más pruebas).
 
 Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de ***Paper Mario: Color Splash*** (Wii U), enfocado en soporte completo para la versión **USA (`CNFE01`)** (conservando los mapeos de **EUR `CNFP01`**), **FPS nativos reales desbloqueados (30–240+ FPS)**, **Full Save States**, **controles cómodos en una sola pantalla con mouse híbrido** y grandes **optimizaciones de CPU, Vulkan y stuttering**.
 
@@ -22,7 +22,7 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
 > * **Desarrollo asistido por IA:** Desarrollado y auditado con ayuda de **Google Antigravity** y **ChatGPT Codex**.
 
 > [!CAUTION]
-> **Aviso legal — Repositorio únicamente de código fuente**
+> **Archivos del juego necesarios**
 >
 > Este repositorio **no contiene archivos protegidos de Nintendo, ROMs, claves, cachés de shaders ni ejecutables compilados del juego** (los ejecutables heredados `sdk/pmcs/bin/pmcs-v*.exe` fueron excluidos del historial limpio). Debes aportar tu propia copia legal en formato Loadiine de *Paper Mario: Color Splash* para compilar y ejecutar Recolored.
 
@@ -93,6 +93,17 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
 | **Overlay y Save States** | `F1` o `Esc` | Abrir / cerrar menú de ajustes de Recolored |
 | **Save States (`CNFE01`)** | `Shift + F1..F5` | Guardar en ranuras 1–5 (solo exploración) |
 | **Save States (`CNFE01`)** | `F6` / `F2..F5` | Cargar ranura 1 / ranuras 2–5 (título o mismo mapa) |
+
+---
+
+## Instalación portátil para Windows x64
+
+1. Descarga [Recolored-v0.1.0-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/Recolored-v0.1.0-beta-windows-x86_64.zip) y [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/SHA256SUMS.txt). Compara la suma con el resultado de `Get-FileHash .\Recolored-v0.1.0-beta-windows-x86_64.zip` en PowerShell.
+2. Extrae todo el ZIP en una carpeta con permisos de escritura. Abre **Paper Mario Color Splash Recompiled.exe** y selecciona tu carpeta del juego extraído con `code/main.rpx`, `content/` y `meta/`.
+3. El asistente comprueba la versión USA (CNFE01) o EUR (CNFP01), descarga y verifica LLVM-MinGW (182 MiB) y compila el juego en tu equipo. Espera unos minutos y pulsa **Play**. Necesitas una GPU y un controlador compatibles con Vulkan.
+4. Conserva la carpeta del juego en su ubicación. Abre el mismo lanzador para jugar o mantén Mayús al abrirlo para reparar la instalación. El ejecutable, las partidas, los ajustes y el registro de compilación se guardan en `data-pmcs/`.
+
+Para generar el ZIP y las sumas desde el repositorio, instala los requisitos de compilación indicados abajo, CMake y Git. Ejecuta `python tools/package_release.py` desde la raíz del proyecto. El script compila ambas variantes del runtime sin usar archivos del juego y guarda los resultados en `build/release/`.
 
 ---
 
