@@ -101,8 +101,10 @@ A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: C
 
 1. Download [Recolored-v0.1.0-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/Recolored-v0.1.0-beta-windows-x86_64.zip) and [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/SHA256SUMS.txt). Compare the checksum with `Get-FileHash .\Recolored-v0.1.0-beta-windows-x86_64.zip` in PowerShell.
 2. Extract the entire ZIP to a writable folder. Run **Paper Mario Color Splash Recompiled.exe** and select your own extracted game folder with `code/main.rpx`, `content/` and `meta/`.
-3. Setup checks the USA (CNFE01) or EUR (CNFP01) build, downloads and verifies LLVM-MinGW (182 MiB) and builds the game locally. Allow several minutes, then select **Play**. A Vulkan-capable GPU and driver are required.
-4. Keep the game folder in place. Open the same launcher to play again or hold Shift while opening it to repair. The executable, saves, settings and build log stay under `data-pmcs/`.
+3. Allow about 10 GiB of free space. Setup validates the USA (`CNFE01`) or EUR (`CNFP01`) dump, copies and verifies `code/`, `content/` and `meta/` under `data-pmcs/game/`, downloads LLVM-MinGW (182 MiB) and builds locally. This takes several minutes. A Vulkan-capable GPU and driver are required.
+4. Select **Play**. Once the game starts successfully, you can remove the original extracted folder. Keep **`data-pmcs/game/`**. To move the installation, take the entire Recolored folder, including `data-pmcs/` with its saves and settings. Hold Shift while opening the launcher to repair the installation.
+
+**Upgrading an existing install** — Extract the updated ZIP into your Recolored folder, keeping `data-pmcs/`. With the original dump still available, open the launcher and select **Make portable** to copy the game without recompiling. If you later switch game folders, the previous local copy is retained in `data-pmcs/game-backup-*/`. Keep your installed folder private because it contains game data.
 
 To produce the ZIP and checksums from a developer checkout, install the build prerequisites below, CMake and Git. Run `python tools/package_release.py` from the project root. This builds both host variants without game data and writes the files to `build/release/`.
 
@@ -129,7 +131,7 @@ To produce the ZIP and checksums from a developer checkout, install the build pr
 From the repository root in PowerShell:
 
 ```powershell
-# Point to your extracted Loadiine game folder (only required on the first build; saved in data-pmcs/install.json)
+# Point to your extracted Loadiine game folder (first build only, then remove this environment variable)
 $env:PMCS_GAME_DIR = "C:\path\to\PAPER MARIO Color Splash [CNFE01]"
 
 # Full static recompilation, runtime build, launcher build, and local installation into data-pmcs/

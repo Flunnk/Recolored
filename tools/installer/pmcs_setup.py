@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,8 @@ import xml.etree.ElementTree as ET
 
 TITLE_IDS = {"000500001F600B00", "000500001F600A00", "00050000101F6000", "00050000101F5F00"}
 EXE = "bin/recolored.exe"
+GAME = "game"
+GAME_DIRS = ("code", "content", "meta")
 
 
 def validate(path, digest):
@@ -67,8 +70,55 @@ def publish(dest, source=None, state=None):
         stage.unlink(missing_ok=True)
 
 
-def install(package, data, game, title_id, version):
-    # Publish install.json last. Leave saves, settings and live shader caches alone.
+def game_files(root):
+    # Never follow a junction back into the destination or outside the dump.
+    pending = [Path(name) for name in GAME_DIRS]
+    while pending:
+        rel = pending.pop()
+        path = root / rel
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"Game files must be local files, not links: {path}")
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(rel / child.name for child in path.iterdir())
+            yield rel, None
+        elif stat.S_ISREG(info.st_mode):
+            yield rel, info.st_size
+        else:
+            raise ValueError(f"Unsupported game file: {path}")
+
+
+def copy_game(source, target, emit):
+    files = list(game_files(source))
+    total = sum(size or 0 for _, size in files)
+    if shutil.disk_usage(target.parent).free < total:
+        raise ValueError(f"Not enough space for the game copy. Free at least {total / 2**30:.2f} GiB "
+                         "on the installation drive and try again.")
+    done = 0
+    last = -1
+    for rel, size in files:
+        src, dst = source / rel, target / rel
+        if size is None:
+            dst.mkdir(parents=True)
+            continue
+        shutil.copyfile(src, dst)
+        # Compare actual bytes, including files with identical timestamps and sizes.
+        with src.open("rb") as original, dst.open("rb") as copied:
+            while True:
+                chunk = original.read(1024 * 1024)
+                if chunk != copied.read(1024 * 1024):
+                    raise ValueError(f"Game copy verification failed: {rel}")
+                if not chunk:
+                    break
+        done += size
+        percent = done * 100 // max(total, 1)
+        if emit and percent != last:
+            emit(dict(event="progress", done=done, total=total, detail=f"{percent}%"))
+            last = percent
+
+
+def install_runtime(package, data):
+    # Preserve saves, settings and live shader caches.
     for source in package.rglob("*"):
         if not source.is_file() or source == package / "rpx.sha256":
             continue
@@ -83,59 +133,111 @@ def install(package, data, game, title_id, version):
         if dest.exists() and dest.name.endswith(".recipes") and dest.stat().st_size >= source.stat().st_size:
             continue
         publish(dest, source=source)
-    state = dict(version=version, exe=EXE, game_dir=str(game), title_id=title_id)
-    publish(data / "install.json", state=state)
-    return dict(state, exe=str(data / EXE))
 
 
-def build_game(pkg, data, game, tid, manifest, emit, compiler):
-    steps = [("compiler", "Prepare LLVM-MinGW"), ("translate", "Translate main.rpx"),
-             ("compile", "Compile game code"), ("app", "Link and verify Recolored")]
-    emit(dict(event="plan", steps=[dict(id=k, title=v) for k, v in steps]))
-    emit(dict(event="step", id="compiler"))
+def install(package, data, game, title_id, version, *, digest=None, emit=None, manifest=None, compiler=None):
+    """Prepare a complete private copy before switching the active installation.
+
+    A release manifest requests a local build. A package alone installs a developer
+    build. With neither, migrate an existing installation without recompiling.
+    """
+    data, game = data.resolve(), game.resolve()
+    dest = data / GAME
+    if dest.resolve() != dest or data.is_relative_to(game) or (game != dest and game.is_relative_to(dest)):
+        raise ValueError("Choose separate game and installation folders without links or nested copies.")
     data.mkdir(parents=True, exist_ok=True)
-    toolchain = compiler(manifest["toolchain"], data)
-    emit(dict(event="step", id="translate"))
+    copying = game != dest
+    if copying and dest.exists() and not dest.is_dir():
+        raise ValueError(f"Expected a folder at {dest}.")
+    steps = [("copy", "Copy and verify game files")] if copying else []
+    if manifest:
+        steps.extend([("compiler", "Prepare LLVM-MinGW"), ("translate", "Translate main.rpx"),
+                      ("compile", "Compile game code"), ("app", "Link and verify Recolored")])
+    if emit:
+        emit(dict(event="plan", steps=[dict(id=k, title=v) for k, v in steps]))
     with tempfile.TemporaryDirectory(prefix="build-", dir=data) as tmp:
         work = Path(tmp)
-        cmd = [sys.executable, "-X", "utf8", "-u", str(pkg / "tools/build_pmcs.py"),
-               "--build-game", str(game), tmp, str(toolchain)]
-        log = data / "build.log"
-        with log.open("w", encoding="utf-8") as output, subprocess.Popen(
-                cmd, cwd=pkg, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW) as child:
-            for line in child.stdout:
-                output.write(line)
-                output.flush()
-                if line.startswith("PMCS_COMPILE "):
-                    _, done, total = line.split()
-                    if done == "0":
-                        emit(dict(event="step", id="compile"))
-                    emit(dict(event="progress", done=int(done), total=int(total), detail=f"{done}/{total}"))
-                elif line.strip() == "PMCS_LINK":
-                    emit(dict(event="step", id="app"))
-                else:
-                    emit(dict(event="log", text=line.rstrip()))
-        if child.returncode:
-            raise ValueError(f"Local build failed. See {log} for details.")
-        # Stage only the finished binary and its runtime dependencies. Never
-        # publish generated sources, object files or a failed installation.
-        stage = work / "app"
-        (stage / "bin").mkdir(parents=True)
-        (work / EXE).replace(stage / EXE)
-        for dll in ("SDL3.dll", "libusb-1.0.dll"):
-            shutil.copyfile(pkg / "sdk/runtime" / dll, stage / "bin" / dll)
-        shutil.copyfile(pkg / "portable.txt", stage / "bin/portable.txt")
-        sci = Path("runtime/assets/sci/language.txt")
-        (stage / sci).parent.mkdir(parents=True)
-        shutil.copyfile(pkg / sci, stage / sci)
-        result = subprocess.run([stage / EXE, "--build-identity"], cwd=stage,
-                                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-        if result.returncode:
-            raise ValueError(f"Recolored failed its startup check ({result.returncode}).")
-        if json.loads(result.stdout).get("version") != manifest["version"]:
-            raise ValueError("Wrong runtime version. Extract the complete release ZIP again.")
-        return install(stage, data, game, tid, manifest["version"])
+        local = work / GAME if copying else dest
+        if copying:
+            if emit:
+                emit(dict(event="step", id="copy"))
+            copy_game(game, local, emit)
+            if validate(local, digest)[1] != title_id:
+                raise ValueError("The source game changed during installation. Please try again.")
+        if manifest:
+            package = build_game(package, data, local, manifest, emit, compiler, work)
+        state = dict(version=version, exe=EXE, game_dir=GAME, title_id=title_id)
+        # A previous portable copy may now be the player's only copy. Keep it
+        # outside the temporary directory even after a successful region change.
+        backup = None
+        if copying and dest.exists():
+            backup = data / ("game-backup-" + uuid.uuid4().hex)
+            dest.rename(backup)
+        previous_exe = work / "previous.exe"
+        try:
+            if copying:
+                local.rename(dest)
+            if package is not None:
+                if (data / EXE).is_file():
+                    (data / EXE).rename(previous_exe)
+                install_runtime(package, data)
+            publish(data / "install.json", state=state)
+        except OSError:
+            if previous_exe.exists():
+                previous_exe.replace(data / EXE)
+            if copying and not local.exists():
+                dest.rename(local)
+            if backup:
+                backup.rename(dest)
+            raise
+        if backup and emit:
+            emit(dict(event="log", text=f"Previous game copy retained in {backup}"))
+    # The GUI needs absolute paths for Play now. Only relative paths go on disk.
+    return dict(state, exe=str(data / EXE), game_dir=str(dest))
+
+
+def build_game(pkg, data, game, manifest, emit, compiler, work):
+    emit(dict(event="step", id="compiler"))
+    toolchain = compiler(manifest["toolchain"], data)
+    emit(dict(event="step", id="translate"))
+    cmd = [sys.executable, "-X", "utf8", "-u", str(pkg / "tools/build_pmcs.py"),
+           "--build-game", str(game), str(work), str(toolchain)]
+    log = data / "build.log"
+    with log.open("w", encoding="utf-8") as output, subprocess.Popen(
+            cmd, cwd=pkg, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW) as child:
+        for line in child.stdout:
+            output.write(line)
+            output.flush()
+            if line.startswith("PMCS_COMPILE "):
+                _, done, total = line.split()
+                if done == "0":
+                    emit(dict(event="step", id="compile"))
+                emit(dict(event="progress", done=int(done), total=int(total), detail=f"{done}/{total}"))
+            elif line.strip() == "PMCS_LINK":
+                emit(dict(event="step", id="app"))
+            else:
+                emit(dict(event="log", text=line.rstrip()))
+    if child.returncode:
+        raise ValueError(f"Local build failed. See {log} for details.")
+    # Stage only the finished binary and its runtime dependencies. Never
+    # publish generated sources, object files or a failed installation.
+    stage = work / "app"
+    (stage / "bin").mkdir(parents=True)
+    (work / EXE).replace(stage / EXE)
+    for dll in ("SDL3.dll", "libusb-1.0.dll"):
+        shutil.copyfile(pkg / "sdk/runtime" / dll, stage / "bin" / dll)
+    shutil.copyfile(pkg / "portable.txt", stage / "bin/portable.txt")
+    sci = Path("runtime/assets/sci/language.txt")
+    (stage / sci).parent.mkdir(parents=True)
+    shutil.copyfile(pkg / sci, stage / sci)
+    result = subprocess.run([stage / EXE, "--build-identity"], cwd=stage,
+                            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    if result.returncode:
+        raise ValueError(f"Recolored failed its startup check ({result.returncode}).")
+    if json.loads(result.stdout).get("version") != manifest["version"]:
+        raise ValueError("Wrong runtime version. Extract the complete release ZIP again.")
+    return stage
 
 
 def wizard(pkg, data, emit, compiler=None):
@@ -154,13 +256,14 @@ def wizard(pkg, data, emit, compiler=None):
     installed = None
     try:
         state = json.loads((data / "install.json").read_text(encoding="utf-8"))
-        game, _ = validate(data / state["game_dir"], digest)
-        if state["exe"] == EXE and (data / EXE).is_file():
+        game, tid = validate(data / state["game_dir"], digest)
+        if state.get("title_id") == tid and state["exe"] == EXE and (data / EXE).is_file():
             installed = dict(state, exe=str(data / EXE), game_dir=str(game))
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError):
         pass
     emit(dict(event="hello", version=version, platform="windows", portable=True,
               package=str(pkg), data_dir=str(data), installed=installed,
+              external_game=bool(installed and state["game_dir"] != GAME),
               game_files=bool(installed), game_dir=installed["game_dir"] if installed else ""))
     for line in sys.stdin:
         req = json.loads(line)
@@ -170,16 +273,21 @@ def wizard(pkg, data, emit, compiler=None):
         reply = dict(event="reply", cmd=cmd, id=req.get("id"), ok=True)
         try:
             path = req.get("path")
-            if cmd == "install" and req.get("source") == "installed" and installed:
+            migrate = req.get("source") == "portable"
+            if cmd == "install" and (migrate or req.get("source") == "installed"):
+                if not installed or (migrate and installed["version"] != version):
+                    raise ValueError("Choose your game folder to install this release.")
                 path = installed["game_dir"]
             game, tid = validate(path, digest)
             if cmd == "probe":
-                reply.update(kind="folder", path=str(game), title="Paper Mario: Color Splash", in_place=True)
+                reply.update(kind="folder", path=str(game), title="Paper Mario: Color Splash", in_place=game == data / GAME)
             elif cmd == "install":
-                if portable_build:
-                    installed = build_game(pkg, data, game, tid, manifest, emit, compiler)
-                else:
-                    installed = install(package, data, game, tid, version)
+                if migrate and tid != installed["title_id"]:
+                    raise ValueError("The game region changed. Choose the game folder to rebuild.")
+                build = portable_build and not migrate
+                source = None if migrate else (pkg if build else package)
+                installed = install(source, data, game, tid, version, digest=digest, emit=emit,
+                                    manifest=manifest if build else None, compiler=compiler)
                 reply.update(installed, data_dir=str(data))
             else:
                 raise ValueError("Unsupported setup request.")

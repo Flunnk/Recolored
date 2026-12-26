@@ -2,8 +2,10 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from zipfile import ZipFile
 
@@ -48,7 +50,7 @@ class PortableTests(unittest.TestCase):
                if not k.startswith(("WWHD", "PMCS", "VULKAN", "SDL", "PYTHON"))}
         env["PATH"] = os.pathsep.join([os.path.join(env["SYSTEMROOT"], "System32"), env["SYSTEMROOT"]])
         with tempfile.TemporaryDirectory(prefix="Recolored á ") as tmp:
-            root = Path(tmp)
+            root = Path(tmp) / "Recolored"
             with ZipFile(ARCHIVE) as z:
                 z.extractall(root)
             subprocess.run([root / LAUNCHER, "--self-test"], cwd=root, check=True, timeout=90,
@@ -56,6 +58,11 @@ class PortableTests(unittest.TestCase):
             game = os.getenv("PMCS_GAME_DIR")
             if not game:
                 return
+            # Use a disposable source so the test never renames the supplied dump.
+            source = Path(tmp) / "Loadiine"
+            for folder in ("code", "content", "meta"):
+                shutil.copytree(Path(game) / folder, source / folder)
+            game = str(source)
             requests = [dict(cmd="probe", id=1, path=game),
                         dict(cmd="install", id=2, path=game, source="folder"), dict(cmd="quit")]
             result = subprocess.run([root / "tools/python/python.exe", "-X", "utf8",
@@ -68,14 +75,26 @@ class PortableTests(unittest.TestCase):
             state = json.loads((data / "install.json").read_text(encoding="utf-8"))
             self.assertEqual(state["version"], VERSION)
             self.assertFalse(list(data.glob("build-*")))
+            self.assertEqual(state["game_dir"], "game")
+            self.assertEqual(Path(events[-1]["game_dir"]), (data / "game").resolve())
+            self.assertFalse((source / "code/main.rpx").samefile(data / "game/code/main.rpx"))
+            source.rename(Path(tmp) / "offline")
+            root = root.rename(Path(tmp) / "Moved á")
+            data = root / "data-pmcs"
             exe = data / state["exe"]
+            stamp = exe.stat().st_mtime_ns
             boot_env = dict(env, WWHD_HIDDEN_WINDOWS="1", WWHD_NO_HOST_INPUT="1", WWHD_NO_GAMEPAD="1",
                             SDL_AUDIO_DRIVER="dummy", WWHD_EXIT_AT_FRAME="180",
                             WWHD_USER_DIR=str(data / "user"), PMCS_SESSION_LOG=str(root / "latest.log"))
-            subprocess.run([exe, "--game", state["game_dir"], "--save", data / "save"],
-                           cwd=data, env=boot_env, timeout=180, check=True, capture_output=True)
-            log = (root / "latest.log").read_text(encoding="utf-8", errors="replace")
+            subprocess.run([root / LAUNCHER], cwd=root, env=boot_env, timeout=60, check=True)
+            for _ in range(180):
+                log = (root / "latest.log").read_text(encoding="utf-8", errors="replace")
+                if "game frames" in log:
+                    break
+                time.sleep(1)
+            self.assertEqual(stamp, exe.stat().st_mtime_ns)
             self.assertRegex(log, r"\d+ game frames")
+            self.assertIn("data-pmcs/game/code/main.rpx", log.replace("\\", "/"))
             self.assertIn("renderer: Vulkan", log)
 
 

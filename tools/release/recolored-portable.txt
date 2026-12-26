@@ -3,18 +3,22 @@ Recolored v0.1.0-beta | Windows x64 | Vulkan
 1. Extract the entire ZIP to a short, writable path such as C:\Games\Recolored.
 2. Open "Paper Mario Color Splash Recompiled.exe" and select your own extracted
    USA (CNFE01) or EUR (CNFP01) game folder containing code/main.rpx, content and meta.
-3. On first setup, allow several minutes to download LLVM-MinGW (182 MiB), verify
-   the download and compile locally. Select Play. Keep your game folder in place.
-4. Open the launcher again to play. Hold Shift at startup to repair or change folders.
+3. Allow about 10 GiB free. Setup copies and verifies code, content and meta in
+   data-pmcs/game, downloads LLVM-MinGW (182 MiB) and builds locally.
+4. Select Play and confirm startup before removing the original dump. Keep the
+   entire Recolored folder together, including data-pmcs/game. Hold Shift to repair.
+   For an older installation, select Make portable while the original is available.
 
 1. Extrae el ZIP completo en una ruta corta con permisos de escritura como C:\Juegos\Recolored.
 2. Abre "Paper Mario Color Splash Recompiled.exe" y selecciona tu propia copia
    extraída USA (CNFE01) o EUR (CNFP01) con code/main.rpx, content y meta.
-3. La primera vez, espera unos minutos mientras se descarga LLVM-MinGW (182 MiB),
-   se verifica y se compila el juego en tu equipo. Pulsa Play. Conserva la carpeta del juego.
-4. Abre el lanzador para jugar de nuevo. Mantén Mayús al abrirlo para reparar o cambiar de carpeta.
+3. Deja unos 10 GiB libres. El asistente copia y verifica code, content y meta
+   en data-pmcs/game, descarga LLVM-MinGW (182 MiB) y compila el juego en tu equipo.
+4. Pulsa Play y comprueba el arranque antes de eliminar la copia original. Mueve
+   Recolored con toda la carpeta data-pmcs/game. Mantén Mayús al abrirlo para reparar.
+   Si ya lo tenías instalado, pulsa Make portable mientras conservas la copia original.
 
 Local files and saves / Archivos locales y partidas: data-pmcs/
 Build log / Registro de compilación: data-pmcs/build.log
-Source / Código fuente (MPL 2.0): https://github.com/Flunnk/Recolored/tree/v0.1.0-beta
+Source / Código fuente (MPL 2.0): https://github.com/Flunnk/Recolored/tree/main
 Modified launcher and installer sources are included in tools/.

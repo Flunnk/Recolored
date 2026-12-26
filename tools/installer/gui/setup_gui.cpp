@@ -469,6 +469,7 @@ struct App {
     std::string version, data_dir, app_dir, log_path, platform;
     bool installed = false, game_files = false, save_exists = false;
     std::string installed_version;
+    bool external_game = false;
     // updating from an earlier release folder (setup.py: earlier_releases, update_pending; release_update.py)
     struct Release { std::string root, version, mode, text; };
     std::vector<Release> releases;   // found next to this release; [0] is offered
@@ -929,7 +930,7 @@ static void handle_reply(const J& ev) {
             A.probe_msg = ev.str("message");
         else if (A.source_kind == "folder")
             A.probe_msg = "Extracted game folder: " + ev.str("title", "Paper Mario: Color Splash") +
-                          (ev.boolean("in_place") ? ". It is used where it is; nothing is copied." : "");
+                          (ev.boolean("in_place") ? ". Already in the portable folder." : ". Setup will copy code, content and meta into data-pmcs/game.");
         else
             A.probe_msg = "Wii U disc image. The game files are extracted from it into this folder (about 1.7 GB).";
     } else if (cmd == "probe_release") {
@@ -958,7 +959,7 @@ static void handle_reply(const J& ev) {
         } else {
             if (A.current >= 0 && A.current < (int)A.steps.size()) A.steps[A.current].state = 3;
             A.error_msg = ev.str("message");
-            A.error_back = A.install_source == "installed" ? "menu" : "source";
+            A.error_back = (A.install_source == "installed" || A.install_source == "portable") ? "menu" : "source";
             go(Screen::Error);
         }
     } else if (cmd == "remove_toolchain" || cmd == "shortcut") {
@@ -1002,6 +1003,7 @@ static void handle_event(const J& ev) {
         A.free_bytes = ev.num("free_bytes");
         const J* inst = ev.get("installed");
         A.installed = inst && inst->t == J::Obj;
+        A.external_game = ev.boolean("external_game");
         A.installed_version = A.installed ? inst->str("version") : "";
         if (A.installed) {
             A.result_app = inst->str("app");
@@ -1214,8 +1216,8 @@ static std::string home_folder() { return A.portable && !A.package.empty() ? A.p
 // (no copy-on-write clones on this drive) is said plainly and confirmed before it starts.
 static void screen_welcome() {
     page_header("Welcome", "Paper Mario Color Splash Recompiled, native PC port " + A.version);
-    ImGui::TextWrapped("Choose your extracted Paper Mario: Color Splash folder. The game files stay in place.");
-    muted("First setup downloads LLVM-MinGW (182 MiB) and builds the game on your PC. This can take several minutes. Saves and settings stay in " + A.data_dir + ".");
+    ImGui::TextWrapped("Choose your extracted Paper Mario: Color Splash folder. Setup copies the game into data-pmcs/game and leaves the original untouched.");
+    muted("Allow about 10 GiB of free space. Setup downloads LLVM-MinGW (182 MiB) and builds the game locally. Saves and settings stay in " + A.data_dir + ".");
     int b = footer({"Quit", "Continue"}, 1);
     if (b == 0) A.exit_code = 0;
     if (b == 1) go(Screen::Source);
@@ -1234,7 +1236,11 @@ static void screen_menu() {
         if (button("Update to this release", ImVec2(w, 0), true)) start_install("installed");
         muted("Rebuilds the game with this release. Your game files and saves are kept; no keys needed.");
     }
-    if (button("Play", ImVec2(w, 0), !update)) A.after = "play";
+    if (A.external_game && !update) {
+        if (button("Make portable", ImVec2(w, 0), true)) start_install("portable");
+        muted("Copy your game to data-pmcs/game without recompiling. Until then, keep the original folder.");
+    }
+    if (button("Play", ImVec2(w, 0), !update && !A.external_game)) A.after = "play";
     if (button("Repair", ImVec2(w, 0))) start_install("installed");
     muted("Restore the local game runtime and keep existing saves.");
     if (button("Choose another extracted game folder", ImVec2(w, 0))) go(Screen::Source);
@@ -1485,7 +1491,7 @@ static void screen_done() {
     ImGui::TextWrapped(A.portable ? "The game is prepared." : "Paper Mario: Color Splash is installed.");
     ImGui::Spacing();
     if (A.portable) {
-        muted("Everything is in " + home_folder() + ".");
+        muted("Keep data-pmcs/game with the launcher. You can now move the entire Recolored folder. The original dump is no longer needed.");
         muted("To play, start Paper Mario Color Splash Recompiled again: it starts the game directly. To repair, update or change the "
 #ifdef __linux__
               "game, start it with --setup (or use the shortcut's Setup action)."
@@ -1927,6 +1933,10 @@ static bool game_ready(const std::string& pkg, const std::vector<std::string>& p
     if (!parse_json(read_file(data + "/install.json"), st) || !parse_json(read_file(pkg + "sdk/manifest.json"), man))
         return false;
     if (st.str("version") != man.str("version") || st.boolean("placeholder_code")) return false;
+#ifdef PMCS_CNFP01
+    // Older packages point outside the installation. Offer migration before direct launch.
+    if (st.str("game_dir") != "game") return false;
+#endif
     if (!st.str("app").empty()) return false;  // macOS non-portable: started with `open <app>` (setup.py launch)
     auto resolve = [&](std::string p) {  // install.json keeps paths inside data/ relative to it
         bool abs = !p.empty() && (p[0] == '/' || p[0] == '\\' || (p.size() > 1 && p[1] == ':'));

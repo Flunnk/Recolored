@@ -42,7 +42,7 @@ else:
     game = next((p for p in Path(".").iterdir()
              if (p / "code/main.rpx").is_file() and (p / "meta/meta.xml").is_file()
              and (p / "content").is_dir() and p.name.lower().startswith("paper mario color splash")), None)
-    if os.getenv("PMCS_GAME_DIR"):
+    if os.getenv("PMCS_GAME_DIR") and Path(os.environ["PMCS_GAME_DIR"]).is_dir():
         game = Path(os.environ["PMCS_GAME_DIR"])
     if not game and Path("data-pmcs/install.json").is_file():
         game = Path("data-pmcs") / json.loads(Path("data-pmcs/install.json").read_text())["game_dir"]
@@ -1565,5 +1565,5 @@ if preview:
         'if errorlevel 1 pause\n',encoding="ascii")
     print(f"[build_pmcs] Preview: {launcher}", flush=True)
     sys.exit(0)
-pmcs_setup.install(out, Path("data-pmcs"), game, tid, sdk["version"])
+pmcs_setup.install(out, Path("data-pmcs"), game, tid, sdk["version"], digest=digest)
 print(f"[build_pmcs] SUCCESS: {Path('data-pmcs') / pmcs_setup.EXE}", flush=True)

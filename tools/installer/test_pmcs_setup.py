@@ -10,7 +10,7 @@ import shutil
 import uuid
 import unittest
 
-from pmcs_setup import validate, wizard
+from pmcs_setup import EXE, install, validate, wizard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recomp"))
 import builds
@@ -60,6 +60,84 @@ class LoadiineTests(unittest.TestCase):
         self.assertFalse(events[-1]["ok"])
         self.assertIn("Unsupported main.rpx", events[-1]["message"])
         self.assertFalse((self.root / "data/install.json").exists())
+
+    def make_install(self):
+        data = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (data / "bin").mkdir()
+        (data / EXE).write_bytes(b"old exe")
+        (data / "save").mkdir()
+        (data / "save/slot").write_bytes(b"save")
+        state = dict(version="test", exe=EXE, game_dir=str(self.root), title_id="000500001F600B00")
+        (data / "install.json").write_text(json.dumps(state), encoding="utf-8")
+        return data
+
+    def test_make_portable_and_move(self):
+        data = self.make_install()
+        (self.root / "sdk/pmcs/bin").mkdir(parents=True)
+        (self.root / "sdk/manifest.json").write_text('{"version":"test"}')
+        (self.root / "sdk/pmcs/rpx.sha256").write_text(self.digest)
+        (self.root / "sdk/pmcs" / EXE).write_bytes(b"replacement")
+        (self.root / "unrelated.txt").touch()
+        (self.root / "content/sub").mkdir()
+        (self.root / "content/sub/file").write_bytes(b"original")
+        events = []
+        req = json.dumps(dict(cmd="install", source="portable"))
+        with patch("sys.stdin", io.StringIO(req)), patch("pmcs_setup.build_game") as build:
+            self.assertEqual(wizard(self.root, data, events.append), 0)
+            build.assert_not_called()
+        self.assertTrue(events[0]["external_game"])
+        self.assertTrue(events[-1]["ok"], events[-1])
+        self.assertEqual(events[-1]["game_dir"], str(data / "game"))
+        state = json.loads((data / "install.json").read_text())
+        self.assertEqual(state["game_dir"], "game")
+        self.assertEqual({f.name for f in (data / "game").iterdir()}, {"code", "content", "meta"})
+        self.assertEqual((data / EXE).read_bytes(), b"old exe")
+        self.assertEqual((data / "save/slot").read_bytes(), b"save")
+        (self.root / "content/sub/file").write_bytes(b"changed")
+        self.assertEqual((data / "game/content/sub/file").read_bytes(), b"original")
+        (self.root / "code/main.rpx").rename(self.root / "offline")
+        events.clear()
+        with patch("sys.stdin", io.StringIO("")):
+            wizard(self.root, data, events.append)
+        self.assertFalse(events[0]["external_game"])
+        self.assertEqual(events[0]["installed"]["game_dir"], str(data / "game"))
+        with patch("pmcs_setup.copy_game") as copy:
+            install(None, data, data / "game", state["title_id"], "test", digest=self.digest)
+            copy.assert_not_called()
+
+    def test_copy_failure_preserves_install(self):
+        data = self.make_install()
+        before = (data / "install.json").read_bytes()
+        for target in ("pmcs_setup.shutil.copyfile", "pmcs_setup.publish"):
+            with self.subTest(target=target), patch(target, side_effect=OSError("disk error")):
+                with self.assertRaises(OSError):
+                    install(None, data, self.root, "000500001F600B00", "test", digest=self.digest)
+                self.assertEqual((data / "install.json").read_bytes(), before)
+                self.assertFalse((data / "game").exists())
+                self.assertFalse(list(data.glob("build-*")))
+                self.assertTrue((self.root / "code/main.rpx").is_file())
+
+    def test_replacement_and_rollback(self):
+        data = self.make_install()
+        tid = "000500001F600B00"
+        install(None, data, self.root, tid, "test", digest=self.digest)
+        (data / "game/content/file").write_bytes(b"only copy")
+        with patch("pmcs_setup.publish", side_effect=OSError("locked")):
+            with self.assertRaises(OSError):
+                install(None, data, self.root, tid, "test", digest=self.digest)
+        self.assertEqual((data / "game/content/file").read_bytes(), b"only copy")
+        install(None, data, self.root, tid, "test", digest=self.digest)
+        self.assertEqual(next(data.glob("game-backup-*/content/file")).read_bytes(), b"only copy")
+
+    def test_no_space_or_nested_destination(self):
+        data = self.make_install()
+        with patch("pmcs_setup.shutil.disk_usage") as usage:
+            usage.return_value.free = 0
+            with self.assertRaisesRegex(ValueError, "space"):
+                install(None, data, self.root, "000500001F600B00", "test", digest=self.digest)
+        with self.assertRaisesRegex(ValueError, "separate"):
+            install(None, self.root / "content/app", self.root, "000500001F600B00", "test", digest=self.digest)
+        self.assertFalse((self.root / "content/app").exists())
 
     def test_wrong_game(self):
         self.metadata("0005000010143500")

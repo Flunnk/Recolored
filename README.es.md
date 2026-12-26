@@ -100,8 +100,10 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
 
 1. Descarga [Recolored-v0.1.0-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/Recolored-v0.1.0-beta-windows-x86_64.zip) y [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/SHA256SUMS.txt). Compara la suma con el resultado de `Get-FileHash .\Recolored-v0.1.0-beta-windows-x86_64.zip` en PowerShell.
 2. Extrae todo el ZIP en una carpeta con permisos de escritura. Abre **Paper Mario Color Splash Recompiled.exe** y selecciona tu carpeta del juego extraído con `code/main.rpx`, `content/` y `meta/`.
-3. El asistente comprueba la versión USA (CNFE01) o EUR (CNFP01), descarga y verifica LLVM-MinGW (182 MiB) y compila el juego en tu equipo. Espera unos minutos y pulsa **Play**. Necesitas una GPU y un controlador compatibles con Vulkan.
-4. Conserva la carpeta del juego en su ubicación. Abre el mismo lanzador para jugar o mantén Mayús al abrirlo para reparar la instalación. El ejecutable, las partidas, los ajustes y el registro de compilación se guardan en `data-pmcs/`.
+3. Deja unos 10 GiB libres. El asistente comprueba la versión USA (`CNFE01`) o EUR (`CNFP01`), copia y verifica `code/`, `content/` y `meta/` en `data-pmcs/game/`, descarga LLVM-MinGW (182 MiB) y compila el juego en tu equipo. El proceso tarda varios minutos. Necesitas una GPU y un controlador compatibles con Vulkan.
+4. Pulsa **Play**. Cuando compruebes que el juego arranca, puedes eliminar la carpeta extraída original. Conserva **`data-pmcs/game/`**. Para trasladar la instalación, mueve toda la carpeta de Recolored, incluida `data-pmcs/` con tus partidas y ajustes. Mantén Mayús al abrir el lanzador para reparar la instalación.
+
+**Si ya lo tenías instalado**, extrae el ZIP actualizado en la carpeta de Recolored sin borrar `data-pmcs/`. Con la copia original aún disponible, abre el lanzador y pulsa **Make portable** para copiar el juego sin recompilarlo. Si después eliges otra carpeta del juego, se conserva la copia local anterior en `data-pmcs/game-backup-*/`. La instalación contiene datos del juego y es de uso personal.
 
 Para generar el ZIP y las sumas desde el repositorio, instala los requisitos de compilación indicados abajo, CMake y Git. Ejecuta `python tools/package_release.py` desde la raíz del proyecto. El script compila ambas variantes del runtime sin usar archivos del juego y guarda los resultados en `build/release/`.
 
@@ -122,7 +124,7 @@ Para generar el ZIP y las sumas desde el repositorio, instala los requisitos de 
 
 ### Comandos
 ```powershell
-# Carpeta del juego extraído (solo necesaria en la primera compilación)
+# Carpeta del juego extraído (quita esta variable después de la primera compilación)
 $env:PMCS_GAME_DIR = "C:\ruta\a\PAPER MARIO Color Splash [CNFE01]"
 
 # Compilación completa e instalación local en data-pmcs/
