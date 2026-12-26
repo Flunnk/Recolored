@@ -62,6 +62,7 @@ from types import SimpleNamespace
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Windows embeddable Python runs in isolated mode: it does not add the script
 # directory to sys.path. Resolve shipped sibling modules explicitly.
+sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 import build_cache  # noqa: E402
 import code_mods  # noqa: E402
@@ -72,7 +73,6 @@ PKG = os.path.normpath(os.path.join(HERE, "..", ".."))
 # in <release folder>/data. Without the marker: the per-user locations of earlier releases.
 PORTABLE = os.path.isfile(os.path.join(PKG, "portable.txt"))
 # no __pycache__ anywhere (Apple's Python would put it under ~/Library/Caches)
-sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform.startswith("win")

@@ -469,7 +469,8 @@ struct App {
     std::string version, data_dir, app_dir, log_path, platform;
     bool installed = false, game_files = false, save_exists = false;
     std::string installed_version;
-    bool external_game = false;
+    bool external_game = false, cached_compiler = false;
+    std::string cleanup_message;
     // updating from an earlier release folder (setup.py: earlier_releases, update_pending; release_update.py)
     struct Release { std::string root, version, mode, text; };
     std::vector<Release> releases;   // found next to this release; [0] is offered
@@ -951,6 +952,7 @@ static void handle_reply(const J& ev) {
             A.result_app = ev.str("app");
             A.save_exists = ev.boolean("save_exists");
             A.toolchain_bytes = ev.num("toolchain_bytes");
+            A.cleanup_message = ev.str("cleanup_warning");
             A.game_dir = ev.str("game_dir", A.game_dir);
             g_exe = ev.str("exe"), g_game_dir = A.game_dir, g_data_dir = ev.str("data_dir", A.data_dir);
             A.installed = true;
@@ -962,7 +964,10 @@ static void handle_reply(const J& ev) {
             A.error_back = (A.install_source == "installed" || A.install_source == "portable") ? "menu" : "source";
             go(Screen::Error);
         }
-    } else if (cmd == "remove_toolchain" || cmd == "shortcut") {
+    } else if (cmd == "remove_toolchain") {
+        if (ok) A.cached_compiler = false;
+        A.cleanup_message = ok ? "Downloaded compiler removed." : ev.str("message");
+    } else if (cmd == "shortcut") {
         if (!ok) addlog(ev.str("message"));
     } else if (cmd == "import_save" || cmd == "import_existing") {
         if (ok) {
@@ -1004,6 +1009,7 @@ static void handle_event(const J& ev) {
         const J* inst = ev.get("installed");
         A.installed = inst && inst->t == J::Obj;
         A.external_game = ev.boolean("external_game");
+        A.cached_compiler = ev.boolean("cached_compiler");
         A.installed_version = A.installed ? inst->str("version") : "";
         if (A.installed) {
             A.result_app = inst->str("app");
@@ -1217,7 +1223,7 @@ static std::string home_folder() { return A.portable && !A.package.empty() ? A.p
 static void screen_welcome() {
     page_header("Welcome", "Paper Mario Color Splash Recompiled, native PC port " + A.version);
     ImGui::TextWrapped("Choose your extracted Paper Mario: Color Splash folder. Setup copies the game into data-pmcs/game and leaves the original untouched.");
-    muted("Allow about 10 GiB of free space. Setup downloads LLVM-MinGW (182 MiB) and builds the game locally. Saves and settings stay in " + A.data_dir + ".");
+    muted("Allow about 10 GiB of free space. Setup downloads LLVM-MinGW (182 MiB), builds the game locally and removes the downloaded compiler. Saves and settings stay in " + A.data_dir + ".");
     int b = footer({"Quit", "Continue"}, 1);
     if (b == 0) A.exit_code = 0;
     if (b == 1) go(Screen::Source);
@@ -1231,6 +1237,10 @@ static void screen_menu() {
     page_header(A.portable ? "Paper Mario Color Splash Recompiled" : "Paper Mario Color Splash Recompiled is installed",
                 update ? "Prepared with " + A.installed_version + ". This release: " + A.version + "."
                        : "Version " + A.version + ", in " + home_folder());
+    if (A.pending_cmd == "remove_toolchain") {
+        muted("Removing the downloaded compiler...");
+        return;
+    }
     float w = 520;
     if (update) {
         if (button("Update to this release", ImVec2(w, 0), true)) start_install("installed");
@@ -1242,7 +1252,10 @@ static void screen_menu() {
     }
     if (button("Play", ImVec2(w, 0), !update && !A.external_game)) A.after = "play";
     if (button("Repair", ImVec2(w, 0))) start_install("installed");
-    muted("Restore the local game runtime and keep existing saves.");
+    muted("Repair keeps saves and downloads LLVM-MinGW again if needed.");
+    if (A.cached_compiler && button("Remove downloaded compiler", ImVec2(w, 0), false, !busy()))
+        request("remove_toolchain", "");
+    if (!A.cleanup_message.empty()) muted(A.cleanup_message);
     if (button("Choose another extracted game folder", ImVec2(w, 0))) go(Screen::Source);
     if (button("Open the folder", ImVec2(w, 0))) open_folder(home_folder());
     if (footer({"Quit"}) == 0) A.exit_code = 0;
@@ -1490,6 +1503,7 @@ static void screen_done() {
     mark(2);
     ImGui::TextWrapped(A.portable ? "The game is prepared." : "Paper Mario: Color Splash is installed.");
     ImGui::Spacing();
+    if (!A.cleanup_message.empty()) muted(A.cleanup_message);
     if (A.portable) {
         muted("Keep data-pmcs/game with the launcher. You can now move the entire Recolored folder. The original dump is no longer needed.");
         muted("To play, start Paper Mario Color Splash Recompiled again: it starts the game directly. To repair, update or change the "

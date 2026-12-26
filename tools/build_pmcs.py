@@ -1212,7 +1212,7 @@ if not release_host and not runtime_only and not host_only:
     if not _detected or _detected.name not in ("CNFP01", "CNFE01"):
         sys.exit(f"Unrecognized main.rpx in {game}")
     BUILD_NAME = _detected.name
-    recomp_cmd = [sys.executable, "tools/recomp/recomp.py", game / "code/main.rpx", gen]
+    recomp_cmd = [sys.executable, "-B", "tools/recomp/recomp.py", game / "code/main.rpx", gen]
     if os.environ.get("PMCS_PRESERVE_REGISTERS") == "1":
         recomp_cmd.append("--preserve-registers")
     else:

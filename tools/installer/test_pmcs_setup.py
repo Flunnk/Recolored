@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import os
 import sys
 from unittest.mock import patch
 from pathlib import Path
@@ -10,7 +11,7 @@ import shutil
 import uuid
 import unittest
 
-from pmcs_setup import EXE, install, validate, wizard
+from pmcs_setup import EXE, cached_compiler, compiler_storage, install, remove_cached_compiler, validate, wizard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recomp"))
 import builds
@@ -160,6 +161,82 @@ class LoadiineTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(self.root, self.digest)
             hidden.rename(part)
+
+
+@patch.dict(os.environ, {"WWHD_TOOLCHAIN_DIR": ""})
+class CompilerCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.data = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.name = json.loads((Path(__file__).resolve().parents[2] / "sdk/manifest.json").read_text())["toolchain"]
+        self.pin = json.loads(Path(__file__).with_name("toolchains.json").read_text())["toolchains"][self.name]
+        self.folder = self.data / "toolchain" / self.pin["dir"]
+        (self.folder / "bin").mkdir(parents=True)
+        (self.folder / "bin/clang.exe").write_bytes(b"compiler")
+        self.marker = self.folder / ".wwhd-toolchain"
+        self.marker.write_text(self.pin["sha256"] + "\n")
+        (self.data / "game").mkdir()
+        (self.data / "game/keep").touch()
+
+    def run_install(self, build):
+        with patch("pmcs_setup.build_game", side_effect=build):
+            return install(self.data, self.data, self.data / "game", "test", "1",
+                           manifest={"toolchain": self.name}, emit=self.events.append,
+                           compiler=lambda name, root: root / "toolchain" / self.pin["dir"] / "bin")
+
+    def fake_build(self, pkg, data, game, manifest, emit, toolchain, work):
+        self.assertTrue((toolchain / "clang.exe").exists())
+        (work / "temp.o").touch()
+        (work / "app/bin").mkdir(parents=True)
+        (work / "app" / EXE).write_bytes(b"runtime")
+        return work / "app"
+
+    def test_cleanup_after_success(self):
+        self.events = []
+        result = self.run_install(self.fake_build)
+        self.assertFalse(result["cleanup_warning"])
+        self.assertFalse((self.data / "toolchain").exists())
+        self.assertFalse(list(self.data.glob("build-*")))
+        self.assertTrue((self.data / "game/keep").exists())
+        self.assertEqual((self.data / EXE).read_bytes(), b"runtime")
+        self.assertIn(dict(event="step", id="cleanup"), self.events)
+
+    def test_failed_build_and_publish_keep_compiler(self):
+        self.events = []
+        with self.assertRaises(ValueError):
+            self.run_install(ValueError("build failed"))
+        with patch("pmcs_setup.publish", side_effect=OSError("locked")), self.assertRaises(OSError):
+            self.run_install(self.fake_build)
+        self.assertTrue(self.marker.exists())
+        self.assertFalse(list(self.data.glob("build-*")))
+
+    def test_cleanup_error_does_not_invalidate_game(self):
+        self.events = []
+        with patch("pmcs_setup.remove_cached_compiler", side_effect=PermissionError("locked")):
+            result = self.run_install(self.fake_build)
+        self.assertIn("locked", result["cleanup_warning"])
+        self.assertTrue((self.data / EXE).is_file())
+        self.assertTrue((self.data / "install.json").is_file())
+
+    def test_keep_external_or_unmarked_compiler(self):
+        other = self.data / "other"
+        with patch.dict(os.environ, {"WWHD_TOOLCHAIN_DIR": str(self.folder)}):
+            self.assertFalse(remove_cached_compiler(self.data, self.name))
+        self.assertFalse(remove_cached_compiler(self.data, self.name, other))
+        self.marker.write_text("wrong pin")
+        self.assertFalse(remove_cached_compiler(self.data, self.name))
+        self.marker.unlink()
+        self.assertFalse(remove_cached_compiler(self.data, self.name))
+        self.assertEqual(compiler_storage(self.data, self.name, other), other)
+        self.assertTrue((self.folder / "bin/clang.exe").exists())
+
+    def test_preserve_other_versions_and_resume_download(self):
+        cache = self.folder.parent
+        partial = cache / (Path(self.pin["url"]).name + ".part")
+        partial.touch()
+        self.assertEqual(cached_compiler(self.data, self.name), self.folder)
+        self.assertTrue(remove_cached_compiler(self.data, self.name))
+        self.assertTrue(partial.exists())
+        self.assertEqual(compiler_storage(self.data, self.name, self.data / "work"), self.data)
 
 
 if __name__ == "__main__":

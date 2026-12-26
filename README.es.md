@@ -105,6 +105,8 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
 
 **Si ya lo tenías instalado**, extrae el ZIP actualizado en la carpeta de Recolored sin borrar `data-pmcs/`. Con la copia original aún disponible, abre el lanzador y pulsa **Make portable** para copiar el juego sin recompilarlo. Si después eliges otra carpeta del juego, se conserva la copia local anterior en `data-pmcs/game-backup-*/`. La instalación contiene datos del juego y es de uso personal.
 
+**Espacio en disco.** Tras compilar e instalar correctamente, el asistente elimina LLVM-MinGW y los archivos temporales. Si reparas el juego, volverá a descargar el compilador cuando haga falta. Para liberar unos 715 MiB en una instalación anterior sin recompilar, extrae el ZIP actualizado sobre ella y mantén **Mayús** al abrir el lanzador. Pulsa **Remove downloaded compiler**. El botón solo aparece si el asistente reconoce su propia descarga.
+
 Para generar el ZIP y las sumas desde el repositorio, instala los requisitos de compilación indicados abajo, CMake y Git. Ejecuta `python tools/package_release.py` desde la raíz del proyecto. El script compila ambas variantes del runtime sin usar archivos del juego y guarda los resultados en `build/release/`.
 
 ---

@@ -135,6 +135,60 @@ def install_runtime(package, data):
         publish(dest, source=source)
 
 
+def compiler_pin(name):
+    pins = json.loads(Path(__file__).with_name("toolchains.json").read_text(encoding="utf-8"))
+    tc = pins["toolchains"].get(name)
+    if (tc and tc["kind"] == "llvm-mingw" and tc["dir"] == name + "-ucrt-x86_64"
+            and Path(tc["dir"]).name == tc["dir"]):
+        return tc
+    return None
+
+
+def cached_compiler(data, name):
+    """Recognize only the pinned Windows compiler unpacked by get_toolchain."""
+    tc = compiler_pin(name)
+    if not tc or os.environ.get("WWHD_TOOLCHAIN_DIR"):
+        return None
+    folder = data / "toolchain" / tc["dir"]
+    marker = folder / ".wwhd-toolchain"
+    try:
+        # Reject redirected folders, including Windows junctions, and linked markers.
+        if marker.resolve(strict=True) == marker and marker.read_text(encoding="ascii").strip() == tc["sha256"]:
+            return folder
+    except (OSError, UnicodeError, RuntimeError):
+        pass
+    return None
+
+
+def compiler_storage(data, name, work):
+    # Resume the installer's own downloads, but isolate the build if the
+    # cache points elsewhere or contains an unmarked compiler.
+    cache = data / "toolchain"
+    tc = compiler_pin(name)
+    if not tc or os.environ.get("WWHD_TOOLCHAIN_DIR") or cache.resolve() != cache:
+        return work
+    if not cache.exists() or cached_compiler(data, name):
+        return data
+    archive = Path(tc["url"]).name
+    if cache.is_dir() and all(p.name in (archive, archive + ".part") and p.resolve() == p and p.is_file()
+                              for p in cache.iterdir()):
+        return data
+    return work
+
+
+def remove_cached_compiler(data, name, used_bin=None):
+    folder = cached_compiler(data, name)
+    if folder is None or (used_bin is not None and used_bin != folder / "bin"):
+        return False
+    # Never recursively delete the shared toolchain root or a path supplied by the compiler.
+    shutil.rmtree(folder)
+    try:
+        folder.parent.rmdir()  # only if empty
+    except OSError:
+        pass
+    return True
+
+
 def install(package, data, game, title_id, version, *, digest=None, emit=None, manifest=None, compiler=None):
     """Prepare a complete private copy before switching the active installation.
 
@@ -152,10 +206,12 @@ def install(package, data, game, title_id, version, *, digest=None, emit=None, m
     steps = [("copy", "Copy and verify game files")] if copying else []
     if manifest:
         steps.extend([("compiler", "Prepare LLVM-MinGW"), ("translate", "Translate main.rpx"),
-                      ("compile", "Compile game code"), ("app", "Link and verify Recolored")])
+                      ("compile", "Compile game code"), ("app", "Link and verify Recolored"),
+                      ("cleanup", "Clean up build files")])
     if emit:
         emit(dict(event="plan", steps=[dict(id=k, title=v) for k, v in steps]))
-    with tempfile.TemporaryDirectory(prefix="build-", dir=data) as tmp:
+    warning = ""
+    with tempfile.TemporaryDirectory(prefix="build-", dir=data, ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
         local = work / GAME if copying else dest
         if copying:
@@ -165,7 +221,10 @@ def install(package, data, game, title_id, version, *, digest=None, emit=None, m
             if validate(local, digest)[1] != title_id:
                 raise ValueError("The source game changed during installation. Please try again.")
         if manifest:
-            package = build_game(package, data, local, manifest, emit, compiler, work)
+            name = manifest["toolchain"]
+            emit(dict(event="step", id="compiler"))
+            toolchain = compiler(name, compiler_storage(data, name, work))
+            package = build_game(package, data, local, manifest, emit, toolchain, work)
         state = dict(version=version, exe=EXE, game_dir=GAME, title_id=title_id)
         # A previous portable copy may now be the player's only copy. Keep it
         # outside the temporary directory even after a successful region change.
@@ -192,19 +251,31 @@ def install(package, data, game, title_id, version, *, digest=None, emit=None, m
             raise
         if backup and emit:
             emit(dict(event="log", text=f"Previous game copy retained in {backup}"))
+        if manifest:
+            emit(dict(event="step", id="cleanup"))
+            try:
+                if remove_cached_compiler(data, name, toolchain):
+                    emit(dict(event="log", text="Removed the downloaded LLVM-MinGW compiler."))
+            except (OSError, ValueError) as error:
+                warning = f"Could not finish removing LLVM-MinGW: {error}"
+    if work.exists():
+        warning += f" Some temporary files remain in {work}."
+    if warning and emit:
+        emit(dict(event="log", text=warning))
     # The GUI needs absolute paths for Play now. Only relative paths go on disk.
-    return dict(state, exe=str(data / EXE), game_dir=str(dest))
+    return dict(state, exe=str(data / EXE), game_dir=str(dest), cleanup_warning=warning.strip())
 
 
-def build_game(pkg, data, game, manifest, emit, compiler, work):
-    emit(dict(event="step", id="compiler"))
-    toolchain = compiler(manifest["toolchain"], data)
+def build_game(pkg, data, game, manifest, emit, toolchain, work):
     emit(dict(event="step", id="translate"))
-    cmd = [sys.executable, "-X", "utf8", "-u", str(pkg / "tools/build_pmcs.py"),
+    cmd = [sys.executable, "-B", "-X", "utf8", "-u", str(pkg / "tools/build_pmcs.py"),
            "--build-game", str(game), str(work), str(toolchain)]
+    scratch = work / "tmp"
+    scratch.mkdir()
+    env = dict(os.environ, TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
     log = data / "build.log"
     with log.open("w", encoding="utf-8") as output, subprocess.Popen(
-            cmd, cwd=pkg, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            cmd, cwd=pkg, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW) as child:
         for line in child.stdout:
             output.write(line)
@@ -264,6 +335,7 @@ def wizard(pkg, data, emit, compiler=None):
     emit(dict(event="hello", version=version, platform="windows", portable=True,
               package=str(pkg), data_dir=str(data), installed=installed,
               external_game=bool(installed and state["game_dir"] != GAME),
+              cached_compiler=bool(installed and portable_build and cached_compiler(data, manifest.get("toolchain"))),
               game_files=bool(installed), game_dir=installed["game_dir"] if installed else ""))
     for line in sys.stdin:
         req = json.loads(line)
@@ -272,6 +344,11 @@ def wizard(pkg, data, emit, compiler=None):
             break
         reply = dict(event="reply", cmd=cmd, id=req.get("id"), ok=True)
         try:
+            if cmd == "remove_toolchain":
+                if not installed or not portable_build or not remove_cached_compiler(data, manifest["toolchain"]):
+                    raise ValueError("No installer-managed LLVM-MinGW compiler found.")
+                emit(reply)
+                continue
             path = req.get("path")
             migrate = req.get("source") == "portable"
             if cmd == "install" and (migrate or req.get("source") == "installed"):

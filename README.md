@@ -106,6 +106,8 @@ A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: C
 
 **Upgrading an existing install** — Extract the updated ZIP into your Recolored folder, keeping `data-pmcs/`. With the original dump still available, open the launcher and select **Make portable** to copy the game without recompiling. If you later switch game folders, the previous local copy is retained in `data-pmcs/game-backup-*/`. Keep your installed folder private because it contains game data.
 
+**Disk space.** After a successful build, setup removes the downloaded LLVM-MinGW compiler and temporary build files. Repair downloads the compiler again if needed. For an older installation, extract the updated ZIP over it and hold **Shift** while launching. Choose **Remove downloaded compiler** to free about 715 MiB without rebuilding. This button appears only for a recognized installer download.
+
 To produce the ZIP and checksums from a developer checkout, install the build prerequisites below, CMake and Git. Run `python tools/package_release.py` from the project root. This builds both host variants without game data and writes the files to `build/release/`.
 
 ---
