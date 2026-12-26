@@ -1999,7 +1999,7 @@ int main(int argc, char** argv) {
         if (!pkg.empty() && game_ready(pkg, A.passthru) && launch_game()) return 0;
     }
 
-    SDL_SetHint(SDL_HINT_APP_NAME, "Paper Mario Color Splash Recompiled");
+    SDL_SetHint(SDL_HINT_APP_NAME, "Paper Mario: Recolored");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init: %s", SDL_GetError());
         return 1;
@@ -2010,7 +2010,7 @@ int main(int argc, char** argv) {
     if (scale <= 0) scale = 1.0f;
     {
         SDL_PropertiesID wp = SDL_CreateProperties();
-        SDL_SetStringProperty(wp, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "Paper Mario Color Splash Recompiled");
+        SDL_SetStringProperty(wp, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "Paper Mario: Recolored");
         SDL_SetNumberProperty(wp, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, (int)(960 * scale));
         SDL_SetNumberProperty(wp, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, (int)(640 * scale));
         SDL_SetNumberProperty(wp, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER,
@@ -2024,6 +2024,26 @@ int main(int argc, char** argv) {
         SDL_Log("SDL_CreateWindow: %s", SDL_GetError());
         return 1;
     }
+#ifdef _WIN32
+    if (HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(g_window),
+                                                             SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr))) {
+        HINSTANCE inst = GetModuleHandleW(nullptr);
+        HICON big = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                                  GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
+                                                  LR_DEFAULTCOLOR | LR_SHARED));
+        HICON small = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                                    GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                                    LR_DEFAULTCOLOR | LR_SHARED));
+        if (big) {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
+            SetClassLongPtrW(hwnd, GCLP_HICON, reinterpret_cast<LONG_PTR>(big));
+        }
+        if (small) {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small));
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(small));
+        }
+    }
+#endif
     SDL_SetWindowMinimumSize(g_window, (int)(760 * scale), (int)(560 * scale));
     SDL_Renderer* renderer = SDL_CreateRenderer(g_window, offscreen ? "software" : nullptr);
     if (!renderer) {
@@ -2051,7 +2071,7 @@ int main(int argc, char** argv) {
 #endif
     if (!A.pkg.empty()) {
         A.version = package_version();
-        if (!A.version.empty()) SDL_SetWindowTitle(g_window, ("Paper Mario Color Splash Recompiled " + A.version).c_str());
+        if (!A.version.empty()) SDL_SetWindowTitle(g_window, ("Paper Mario: Recolored " + A.version).c_str());
         if (found.translocated)
             addlog("macOS started a temporary copy of the app (App Translocation); the release folder is " + A.pkg);
     }

@@ -6060,7 +6060,16 @@ static bool hidden_windows() {
 }
 // The game's own icon on the windows (title bar, taskbar): meta/iconTex.tga of the game folder, an
 // uncompressed 32-bit TGA (128x128 in Wind Waker HD). Nothing happens without it.
+#if defined(_WIN32) && defined(PMCS_CNFP01)
+extern "C" void pmcs_apply_window_icon(SDL_Window*);
+#endif
 static void set_window_icons() {
+#if defined(_WIN32) && defined(PMCS_CNFP01)
+  for (Screen *s : {&R.tv, &R.drc})
+    if (s->window)
+      pmcs_apply_window_icon(s->window);
+  return;
+#endif
   FILE *f = std::fopen((config::game_dir + "/meta/iconTex.tga").c_str(), "rb");
   if (!f)
     return;
@@ -6183,7 +6192,7 @@ void init() {
 #endif
                                       (hidden_windows() ? SDL_WINDOW_HIDDEN : 0);
 #endif
-  R.tv.window = SDL_CreateWindow("Paper Mario: Color Splash — Vulkan", 1280, 720, windowFlags);
+  R.tv.window = SDL_CreateWindow("Paper Mario: Recolored — Vulkan", 1280, 720, windowFlags);
   if (!R.tv.window)
     exception_report::raise(SDL_GetError());
 #ifdef WWHD_HDR_OUTPUT
@@ -6945,12 +6954,12 @@ void run_main_loop() {
         std::snprintf(modeTag, sizeof modeTag, " · Legacy 30");
       }
       std::snprintf(title, sizeof title,
-          "Paper Mario: Color Splash (Vulkan) — %.0f fps%s · %gx%s",
+          "Paper Mario: Recolored (Vulkan) — %.0f fps%s · %gx%s",
           fpsNow, modeTag, double(requested_res_scale()), fxaa_enabled() ? " · FXAA" : "");
 #else
       int mode = interp::mode();
       std::snprintf(title, sizeof title,
-          "Paper Mario: Color Splash (Vulkan) — %.0f fps%s%s · %gx%s",
+          "Paper Mario: Recolored (Vulkan) — %.0f fps%s%s · %gx%s",
           double(frames - titleFrames) / elapsed,
           mode ? " · " : "", mode ? interp::mode_name() : "",
           double(requested_res_scale()), fxaa_enabled() ? " · FXAA" : "");
