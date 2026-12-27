@@ -58,6 +58,7 @@ public:
     // an extra branch to the default immediate command path.
     void set_pod_commands(PodCommands* commands);
     bool pod_mode() const { return pod_ != nullptr; }
+    PodCommands* pod_stream() const { return pod_; }
     bool capturing() const { return capturing_; }
     size_t command_count() const { return commands_.size()-emitted_+held_command_count(); }
     size_t payload_bytes() const { return payloadBytes_; }

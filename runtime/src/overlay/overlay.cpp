@@ -1,5 +1,6 @@
 #ifdef PMCS_CNFP01
 #include "pmcs_pacing.h"
+#include "gfx/vulkan/pmcs_compatibility.h"
 #endif
 #include "../pmcs_controls.h"
 #include "render_objects.h"
@@ -1376,6 +1377,21 @@ void tab_graphics() {
             ImGui::PopID();
         }
         note("GPU changes apply after a restart. Currently using %s.", gfxvk::active_device.c_str());
+#if defined(PMCS_CNFP01) && defined(_WIN32)
+        namespace compat = pmcs::compat;
+        static int profile = int(compat::startup);
+        ImGui::BeginDisabled(compat::overridden);
+        if (combo("Vulkan compatibility", &profile, "Automatic\0Performance\0Safe\0")) {
+            const auto value = compat::names[profile];
+            hostui::post([value] { hostui::set(compat::setting, value); });
+        }
+        ImGui::EndDisabled();
+        help("Automatic uses fresh vertex buffers on NVIDIA only. Performance keeps your normal settings. "
+             "Safe disables implicit layers, asynchronous compilation and several optimizations on any GPU. "
+             "Try it if the driver crashes. Changes take effect after a restart.");
+        if (compat::overridden) note("Set by %s for this start.", compat::variable);
+        if (profile != int(compat::startup)) note("Restart to apply. Current mode: %s.", compat::names[int(compat::startup)]);
+#endif
 #ifndef _WIN32
         if (ImGui::Button("Restart now##gpu")) hostui::post([] { render::restart(); });
 #endif
@@ -1460,6 +1476,7 @@ void tab_graphics() {
     constexpr bool recordWorkerDefault = false;  // gfx/vulkan/record_worker.h record_worker_default()
 #endif
     static bool recordWorker = [] { std::string value; return hostui::get("vkRecordWorker", value) ? value == "1" : recordWorkerDefault; }();
+    if (const char* worker = getenv("WWHD_VK_RECORD_WORKER")) recordWorker = !strcmp(worker, "1");
     if (check("Record graphics on a second thread", recordWorker, &v, !getenv("WWHD_VK_RECORD_WORKER"))) {
         recordWorker = v;
         hostui::post([v] { hostui::set("vkRecordWorker", v ? "1" : "0"); });
@@ -1537,7 +1554,16 @@ void tab_graphics() {
         ImGui::TreePop();
     }
     for (int i = 1; i < 3; ++i) {
-        if (check(diagnostics[i].label, diagnosticOn[i], &v, !getenv(diagnostics[i].env))) {
+        const char* env = getenv(diagnostics[i].env);
+        bool enabled = !env;
+        bool shown = env ? !strcmp(env, "1") : diagnosticOn[i];
+#if defined(PMCS_CNFP01) && defined(_WIN32)
+        if (i == 2 && pmcs::compat::forceFreshVertices) {
+            shown = true;
+            enabled = false;
+        }
+#endif
+        if (check(diagnostics[i].label, shown, &v, enabled)) {
             diagnosticOn[i] = v;
             const char* key = diagnostics[i].key;
             hostui::post([key, v] { hostui::set(key, v ? "1" : "0"); });
@@ -3697,6 +3723,49 @@ void draw_pause_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, cons
     }
 }
 
+void draw_card_shop_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, const pmcs::CardShopHudState& cs) {
+    const float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
+    auto to_screen = [&](float gx, float gy) {
+        return ImVec2(displaySize.x * 0.5f + (gx - 640.0f) * s,
+                      displaySize.y * 0.5f + (gy - 360.0f) * s);
+    };
+    const input_map::PromptStyle style = input_map::active_prompt_style();
+
+    if (cs.detailsOpen) {
+        draw_battle_face_badge(draw, font, to_screen(1214.0f, 672.0f), s, 1, style, 1.0f);
+        return;
+    }
+
+    if (cs.mode == pmcs::CardShopMode::Buy) {
+        if (cs.canCancel)
+            draw_battle_face_badge(draw, font, to_screen(234.0f, 94.0f), s, 1, style, 1.0f);
+        if (cs.canSecondary)
+            draw_battle_face_badge(draw, font, to_screen(274.0f, 646.0f), s, 3, style, 1.0f);
+        if (cs.canDetails)
+            draw_battle_face_badge(draw, font, to_screen(946.0f, 646.0f), s, 2, style, 1.0f);
+        if (cs.canConfirm && cs.confirmPosValid) {
+            const float ax = std::clamp(cs.confirmX + 50.0f, 64.0f, 1248.0f);
+            const float ay = std::clamp(cs.confirmY - 4.0f, 90.0f, 610.0f);
+            draw_battle_face_badge(draw, font, to_screen(ax, ay), s, 0, style, 1.0f);
+        }
+    } else if (cs.mode == pmcs::CardShopMode::Sell) {
+        if (cs.canCancel)
+            draw_battle_face_badge(draw, font, to_screen(234.0f, 94.0f), s, 1, style, 1.0f);
+        if (cs.canSecondary)
+            draw_battle_face_badge(draw, font, to_screen(274.0f, 654.0f), s, 3, style, 1.0f);
+        if (cs.canDetails)
+            draw_battle_face_badge(draw, font, to_screen(356.0f, 654.0f), s, 2, style, 1.0f);
+        if (cs.hasFocusCard) {
+            const float ax = std::clamp(cs.focusCardX, 32.0f, 1248.0f);
+            const float ay = std::clamp(cs.focusCardY - 102.0f, 360.0f, 610.0f);
+            draw_battle_face_badge(draw, font, to_screen(ax, ay), s, 0, style, 1.0f);
+        }
+        if (cs.canConfirm) {
+            draw_battle_shoulder_badge(draw, font, to_screen(824.0f, 62.0f), s, input_map::kR, style, 1.0f);
+        }
+    }
+}
+
 void draw_battle_dialogue(ImDrawList* draw, ImFont* font, ImVec2 displaySize, const std::string& text) {
     if (text.empty()) return;
     const float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
@@ -3937,9 +4006,6 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     U.linearized = false;
     const bool mods_busy = false;
     if (!open) gfx::g_pip_preview=false;
-    float cursorX{}, cursorY{};
-    bool cursorDown{};
-    const bool showCursor = !open && !text && pmcs::cursor(cursorX,cursorY,cursorDown);
     float shopX,shopY,shopWidth,shopHeight;
     const bool showShop = !open && !text && pmcs::shop_focus(shopX,shopY,shopWidth,shopHeight);
     pmcs::BattleHudState battleHud{};
@@ -3949,6 +4015,8 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     const bool showPauseHud = !open && !text && pmcs::pause_hud_state(pauseHud);
     const bool showPauseOverlay = showPauseHud && !pauseHud.modalOpen &&
                                   (showPromptsPref || (pauseHud.tab == pmcs::PauseTab::Items && pauseHud.itemsHasFocus));
+    pmcs::CardShopHudState cardShopHud{};
+    const bool showCardShop = !open && !text && !showPauseOverlay && showPromptsPref && pmcs::card_shop_hud_state(cardShopHud);
     static uint32_t lastBattleEpoch = 0;
     static double introReadyAt = 0.0;
     float battlePromptAlpha = 0.0f;
@@ -3967,7 +4035,7 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     }
     std::string battleTalk;
     const bool showBattleTalk = !open && !text && pmcs::battle_dialogue(battleTalk);
-    if (!showShop && !showCursor && !showBattlePrompts && !showPauseOverlay && !showBattleTalk && !open && !perf && !text && toast.empty() && !guesthud::active() && !file_select_quit::visible() && !mods_busy && !stereoPointer && drawn_layers.empty()) {
+    if (!showShop && !showBattlePrompts && !showPauseOverlay && !showCardShop && !showBattleTalk && !open && !perf && !text && toast.empty() && !guesthud::active() && !file_select_quit::visible() && !mods_busy && !stereoPointer && drawn_layers.empty()) {
         if (U.init) {  // forget events and pressed keys while nothing is shown
             std::lock_guard<std::mutex> lk(g_mu);
             g_events.clear();
@@ -4117,15 +4185,8 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     if (showPauseOverlay) {
         draw_pause_prompts(ImGui::GetForegroundDrawList(), ImGui::GetFont(), io.DisplaySize, pauseHud, showPromptsPref);
     }
-    if (showCursor) {
-        const float scale = std::min(io.DisplaySize.x / 1280.f, io.DisplaySize.y / 720.f);
-        ImVec2 pos(io.DisplaySize.x * .5f + (cursorX - 640.f) * scale,
-                   io.DisplaySize.y * .5f + (cursorY - 360.f) * scale);
-        auto draw = ImGui::GetForegroundDrawList();
-        const float radius = (cursorDown ? 11.f : 16.f) * scale;
-        draw->AddCircle(pos,radius,IM_COL32(20,20,20,235),32,7*scale);
-        draw->AddCircle(pos,radius,cursorDown ? IM_COL32(255,215,35,255) : IM_COL32_WHITE,32,3*scale);
-        draw->AddCircleFilled(pos,3*scale,IM_COL32(245,70,35,255));
+    if (showCardShop) {
+        draw_card_shop_prompts(ImGui::GetForegroundDrawList(), ImGui::GetFont(), io.DisplaySize, cardShopHud);
     }
     ImGui::Render();
     overlay_trace::state();

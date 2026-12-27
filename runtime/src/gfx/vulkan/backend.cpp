@@ -1,5 +1,6 @@
 #ifdef PMCS_CNFP01
 #include "pmcs_pacing.h"
+#include "pmcs_compatibility.h"
 #include "pmcs_stage.h"
 #include "pmcs_stutter_log.h"
 #include "../headless_compose.h"
@@ -240,11 +241,39 @@ std::unordered_map<Renderer::Submission*, VisibilityQueries> visibility;
 PFN_vkCmdBeginQuery beginVisibility{};
 PFN_vkCmdEndQuery endVisibility{};
 
+struct VisibilityCommand {
+  VkCommandBuffer cmd;
+  VkQueryPool pool;
+  uint32_t index;
+  VkQueryControlFlags flags;
+  uint32_t begin;
+
+  void operator()() const {
+    if (begin) beginVisibility(cmd,pool,index,flags);
+    else endVisibility(cmd,pool,index);
+  }
+};
+
+void record_visibility(VisibilityCommand query) {
+#ifdef WWHD_VK_SMOOTH
+  // emit_owned runs inline in POD mode. Keep both query boundaries in the
+  // same stream as the command buffer begin, pool reset and measured draw.
+  auto* recorder = dispatch_recorder();
+  if (auto* stream = recorder ? recorder->pod_stream() : nullptr) {
+    const auto bytes = std::as_bytes(std::span{&query, 1});
+    if (record_mt::append(*stream, record_mt::Ext::Visibility, bytes)) return;
+    drain_record_commands(fallback_stats::Boundary::EncoderFallback, 31, stream->failure_reason());
+  }
+#endif
+  record::emit_owned(query);
+}
+
 void reset_visibility(Renderer::Submission& slot) {
   auto& q = visibility[&slot];
   if (!q.pool) {
-    beginVisibility = reinterpret_cast<PFN_vkCmdBeginQuery>(vkGetDeviceProcAddr(R.device,"vkCmdBeginQuery"));
-    endVisibility = reinterpret_cast<PFN_vkCmdEndQuery>(vkGetDeviceProcAddr(R.device,"vkCmdEndQuery"));
+    // Other submission slots may already be replaying on the worker.
+    if (!beginVisibility) beginVisibility = reinterpret_cast<PFN_vkCmdBeginQuery>(vkGetDeviceProcAddr(R.device,"vkCmdBeginQuery"));
+    if (!endVisibility) endVisibility = reinterpret_cast<PFN_vkCmdEndQuery>(vkGetDeviceProcAddr(R.device,"vkCmdEndQuery"));
     VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     info.queryType = VK_QUERY_TYPE_OCCLUSION;
     info.queryCount = std::size(q.address);
@@ -267,21 +296,29 @@ bool collect_visibility(Renderer::Submission& slot) {
   return true;
 }
 }
+#ifdef WWHD_VK_SMOOTH
+void record_mt::replay_visibility(const std::byte* bytes,size_t size,bool execute) {
+  VisibilityCommand query;
+  if (size != sizeof query) throw std::runtime_error("bad POD visibility query");
+  std::memcpy(&query,bytes,sizeof query);
+  if (execute) query();
+}
+#endif
 bool begin_visibility(VkCommandBuffer cmd,uint32_t address) {
   auto& q = visibility[&R.submissions[R.activeSubmission]];
   if (!q.pool || q.used >= std::size(q.address)) return false;
   auto pool=q.pool;
   auto i=q.used++;
   q.address[i]=address;
-  auto flags=R.enabledFeatures.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
-  record::emit_owned([=]{ beginVisibility(cmd,pool,i,flags); });
+  VkQueryControlFlags flags=R.enabledFeatures.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
+  record_visibility({cmd,pool,i,flags,1});
   return true;
 }
 void end_visibility(VkCommandBuffer cmd) {
   auto& q = visibility[&R.submissions[R.activeSubmission]];
   auto pool=q.pool;
   auto i=q.used-1;
-  record::emit_owned([=]{ endVisibility(cmd,pool,i); });
+  record_visibility({cmd,pool,i,0,0});
 }
 #endif
 namespace {
@@ -5689,6 +5726,8 @@ static void init_device(std::vector<const char *> extensions,
 #ifdef PMCS_CNFP01
   enabled.occlusionQueryPrecise = available.occlusionQueryPrecise;
   enabled.robustBufferAccess = available.robustBufferAccess;
+  // Latte declares samplerCubeArray even when the texture contains just one cube.
+  enabled.imageCubeArray = available.imageCubeArray;
 #endif
   // The game's BC1-BC5 textures need this core feature enabled, not just supported (Vulkan spec);
   // devices without it (many Mali/PowerVR GPUs) decode BC uploads with a compute shader (bc_decode).
@@ -5858,7 +5897,17 @@ static void init_device(std::vector<const char *> extensions,
   R.vertexDiagnostics.cpuVertices = cpuChoice.mask != 0;
   LOG("[vulkan] %s; CPU vertex classes=%s", cpuChoice.reason, vk::cpu_vertex_class_names(cpuChoice.mask).c_str());
   R.vertexDiagnostics.fullPrecision = diagnostic("WWHD_VK_FULL_PRECISION", "vkFullPrecision");
+#if defined(PMCS_CNFP01) && defined(_WIN32)
+  pmcs::compat::forceFreshVertices = !getenv("WWHD_VK_NO_VERTEX_REUSE") &&
+      pmcs::compat::force_fresh_vertices(pmcs::compat::startup, R.properties.vendorID);
+  R.vertexDiagnostics.noVertexReuse = pmcs::compat::forceFreshVertices ||
+      diagnostic("WWHD_VK_NO_VERTEX_REUSE", "vkNoVertexReuse");
+  LOG("[pmcs] Vulkan compatibility=%s%s, selected vendor=0x%04x, no vertex reuse=%u, record worker=%u",
+      pmcs::compat::names[int(pmcs::compat::startup)], pmcs::compat::overridden ? " (env)" : "",
+      R.properties.vendorID, R.vertexDiagnostics.noVertexReuse, record_worker_requested());
+#else
   R.vertexDiagnostics.noVertexReuse = diagnostic("WWHD_VK_NO_VERTEX_REUSE", "vkNoVertexReuse");
+#endif
   g_latteCpuVertexDecode = R.vertexDiagnostics.cpuVertices;
   g_latteCpuVertexClasses = R.vertexDiagnostics.cpuClasses;
   vk::set_full_precision(R.vertexDiagnostics.fullPrecision);
@@ -6285,6 +6334,8 @@ void shutdown_renderer_caches() {
 #ifdef PMCS_CNFP01
   for (auto& [slot,q] : visibility) if (q.pool) vkDestroyQueryPool(R.device,q.pool,nullptr);
   visibility.clear();
+  beginVisibility = nullptr;
+  endVisibility = nullptr;
 #endif
   bc_decode_shutdown();
 #ifdef __ANDROID__

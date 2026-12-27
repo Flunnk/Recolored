@@ -9,7 +9,7 @@
 </p>
 
 > [!NOTE]
-> **Estado del proyecto: Pre-release beta temprana (`v0.1.2-beta`)** — Disponible como paquete portátil para Windows y como código fuente mientras continúan las pruebas (el inicio del juego, combates y controles ya funcionan bien, mientras que jefes, cartas Cosa, recortes avanzados y minijuegos aún requieren más pruebas).
+> **Estado del proyecto: Pre-release beta temprana (`v0.1.3-beta`)** — Disponible como paquete portátil para Windows y como código fuente mientras continúan las pruebas (el inicio del juego, combates y controles ya funcionan bien, mientras que jefes, cartas Cosa, recortes avanzados y minijuegos aún requieren más pruebas).
 
 Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de ***Paper Mario: Color Splash*** (Wii U), enfocado en soporte completo para la versión **USA (`CNFE01`)** (conservando los mapeos de **EUR `CNFP01`**), **FPS nativos reales desbloqueados (30–240+ FPS)**, **Full Save States**, **controles cómodos en una sola pantalla con mouse híbrido** y grandes **optimizaciones de CPU, Vulkan y stuttering**.
 
@@ -59,6 +59,17 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
 * **Rediseño sin cursor del Menú de Pausa / Estado:** Elimina el cursor circular lento. Cambia pestañas con **`L` / `ZL`** y **`R` / `ZR`**, desplaza **Estado** de forma nativa, navega **Cartas** igual que en combate (`Y` Repartir, `X` Detalles, `A` Descartar) y recorre **Objetos** en cuadrícula de 2 columnas con marco naranja (`Y` Objetos clave / Correo, `A` Inspeccionar).
 
 ### 5. Optimizaciones de CPU, Vulkan y Stuttering
+
+Recolored incorpora la corrección de la neblina blanca por encima de 1× de [Project Lumen Etherion v1.1.0](https://github.com/Kaito-Shirakumo/Project-Lumen-Etherion/releases/tag/v1.1.0). Los shaders de posprocesado ajustan las dimensiones y los desplazamientos según la escala de cada textura.
+
+En **F1 → Graphics → GPU (Vulkan) → Vulkan compatibility** puedes elegir un perfil. Reinicia el juego para aplicarlo.
+
+* **Automatic** (predeterminado) desactiva la reutilización de vértices solo si Vulkan selecciona una GPU NVIDIA. Mantiene la compilación asíncrona y respeta la configuración del segundo hilo.
+* **Performance** conserva tus ajustes habituales en cualquier GPU.
+* **Safe** aplica las medidas conservadoras en cualquier GPU. Desactiva las capas implícitas, el segundo hilo de grabación, la compilación asíncrona y varias optimizaciones. Puede reducir los FPS e interferir con superposiciones externas.
+
+Si el controlador falla antes de abrir F1, escribe `pmcsVulkanCompatibility=safe` en `data-pmcs/user/settings.ini` con el juego cerrado. También puedes usar `PMCS_VK_COMPATIBILITY` con el valor `automatic`, `performance` o `safe` para una sesión. Las variables de entorno explícitas para cada opción tienen prioridad.
+
 | Métrica | Antes | Después | Impacto |
 |---|---:|---:|---:|
 | **CPU total @ 30 FPS** (backoff en `OSYieldThread`) | `299.9%` núcleo | **`38.1%` núcleo** | **-87%** |
@@ -98,7 +109,7 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
 
 ## Instalación portátil para Windows x64
 
-1. Descarga [Recolored-v0.1.2-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.2-beta/Recolored-v0.1.2-beta-windows-x86_64.zip) y [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.2-beta/SHA256SUMS.txt). Compara la suma con el resultado de `Get-FileHash .\Recolored-v0.1.2-beta-windows-x86_64.zip` en PowerShell.
+1. Descarga [Recolored-v0.1.3-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.3-beta/Recolored-v0.1.3-beta-windows-x86_64.zip) y [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.3-beta/SHA256SUMS.txt). Compara la suma con el resultado de `Get-FileHash .\Recolored-v0.1.3-beta-windows-x86_64.zip` en PowerShell.
 2. Extrae todo el ZIP en una carpeta con permisos de escritura. Abre **Paper Mario Color Splash Recompiled.exe** y selecciona tu carpeta del juego extraído con `code/main.rpx`, `content/` y `meta/`.
 3. Deja unos 10 GiB libres. El asistente comprueba la versión USA (`CNFE01`) o EUR (`CNFP01`), copia y verifica `code/`, `content/` y `meta/` en `data-pmcs/game/`, descarga LLVM-MinGW (182 MiB) y compila el juego en tu equipo. El proceso tarda varios minutos. Necesitas una GPU y un controlador compatibles con Vulkan.
 4. Pulsa **Play**. Cuando compruebes que el juego arranca, puedes eliminar la carpeta extraída original. Conserva **`data-pmcs/game/`**. Para trasladar la instalación, mueve toda la carpeta de Recolored, incluida `data-pmcs/` con tus partidas y ajustes. Mantén Mayús al abrir el lanzador para reparar la instalación.
@@ -140,7 +151,7 @@ Para ejecutarlo, abre **`Paper Mario Color Splash Recompiled.exe`** o directamen
 
 ---
 
-## Limitaciones conocidas (`v0.1.2-beta`)
+## Limitaciones conocidas (`v0.1.3-beta`)
 
 * **Cobertura de pruebas:** Probado principalmente al inicio del juego (`TN_PortArea`, `TN_RedArea`, `TN_YellowArea`, `R1_Tutorial` y primeros combates). Faltan pruebas extensas en jefes, Cosas, recortes avanzados y minijuegos a 60–240 FPS.
 * **Full Save States (solo `CNFE01` USA):**
@@ -160,6 +171,7 @@ Para ejecutarlo, abre **`Paper Mario Color Splash Recompiled.exe`** o directamen
 * [Detailed Changes From Upstream — English (`docs/CHANGES_FROM_UPSTREAM.md`)](docs/CHANGES_FROM_UPSTREAM.md)
 * [Arquitectura técnica — Español (`docs/es/TECHNICAL_ARCHITECTURE.es.md`)](docs/es/TECHNICAL_ARCHITECTURE.es.md)
 * [Technical Architecture — English (`docs/TECHNICAL_ARCHITECTURE.md`)](docs/TECHNICAL_ARCHITECTURE.md)
+* [Notas de lanzamiento `v0.1.3-beta` (`docs/RELEASE_NOTES_v0.1.3-beta.md`)](docs/RELEASE_NOTES_v0.1.3-beta.md)
 * [Notas de lanzamiento `v0.1.2-beta` (`docs/RELEASE_NOTES_v0.1.2-beta.md`)](docs/RELEASE_NOTES_v0.1.2-beta.md)
 * [Notas de lanzamiento `v0.1.1-beta` (`docs/RELEASE_NOTES_v0.1.1-beta.md`)](docs/RELEASE_NOTES_v0.1.1-beta.md)
 * [Notas de lanzamiento `v0.1.0-beta` (`docs/RELEASE_NOTES_v0.1.0-beta.md`)](docs/RELEASE_NOTES_v0.1.0-beta.md)

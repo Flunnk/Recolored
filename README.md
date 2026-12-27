@@ -9,7 +9,7 @@
 </p>
 
 > [!NOTE]
-> **Project Status: Early Beta Pre-Release (`v0.1.2-beta`)** — Available as a portable Windows package and source code while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
+> **Project Status: Early Beta Pre-Release (`v0.1.3-beta`)** — Available as a portable Windows package and source code while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
 
 A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: Color Splash*** (Wii U), focused on **USA (`CNFE01`)** support (while maintaining **EUR `CNFP01`** address mappings), **True Native High Framerate (30–240+ FPS)**, **Full Save States**, **single-screen controller + hybrid mouse usability**, and major **CPU/Vulkan performance & stutter optimizations**.
 
@@ -59,6 +59,17 @@ A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: C
 * **Cursor-Free Pause / Status Menu Redesign:** Removes the slow circular virtual cursor entirely. Switch tabs with **`L` / `ZL`** and **`R` / `ZR`**, scroll **Status** lists natively, navigate **Cards** with battle-style stick/D-Pad deck scrolling (`Y` Sort, `X` Details, `A` Trash), and browse **Items** as a 2-column grid with an orange highlight frame (`Y` Key Items / Mail toggle, `A` Inspect).
 
 ### 5. Major CPU, Vulkan & Stutter Optimizations
+
+Recolored includes the white haze fix for internal resolutions above 1× from [Project Lumen Etherion v1.1.0](https://github.com/Kaito-Shirakumo/Project-Lumen-Etherion/releases/tag/v1.1.0). Post-processing shaders adjust dimensions and sampling offsets to each texture's actual scale.
+
+Choose a profile in **F1 → Graphics → GPU (Vulkan) → Vulkan compatibility**, then restart the game.
+
+* **Automatic** (default) disables vertex reuse only when Vulkan selects an NVIDIA GPU. It keeps asynchronous compilation and respects your recording thread setting.
+* **Performance** keeps your normal settings on every GPU.
+* **Safe** applies conservative defaults on any GPU. It disables implicit layers, the recording thread, asynchronous compilation and several optimizations. This can lower frame rates and affect external overlays.
+
+If the driver crashes before you can open F1, set `pmcsVulkanCompatibility=safe` in `data-pmcs/user/settings.ini` with the game closed. You can also set `PMCS_VK_COMPATIBILITY` to `automatic`, `performance` or `safe` for one session. Explicit environment overrides for individual options take priority.
+
 | Metric | Before | After | Impact |
 |---|---:|---:|---:|
 | **Total CPU @ 30 FPS** (`OSYieldThread` idle backoff) | `299.9%` core | **`38.1%` core** | **-87%** |
@@ -99,7 +110,7 @@ A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: C
 
 ## Portable setup for Windows x64
 
-1. Download [Recolored-v0.1.2-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.2-beta/Recolored-v0.1.2-beta-windows-x86_64.zip) and [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.2-beta/SHA256SUMS.txt). Compare the checksum with `Get-FileHash .\Recolored-v0.1.2-beta-windows-x86_64.zip` in PowerShell.
+1. Download [Recolored-v0.1.3-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.3-beta/Recolored-v0.1.3-beta-windows-x86_64.zip) and [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.3-beta/SHA256SUMS.txt). Compare the checksum with `Get-FileHash .\Recolored-v0.1.3-beta-windows-x86_64.zip` in PowerShell.
 2. Extract the entire ZIP to a writable folder. Run **Paper Mario Color Splash Recompiled.exe** and select your own extracted game folder with `code/main.rpx`, `content/` and `meta/`.
 3. Allow about 10 GiB of free space. Setup validates the USA (`CNFE01`) or EUR (`CNFP01`) dump, copies and verifies `code/`, `content/` and `meta/` under `data-pmcs/game/`, downloads LLVM-MinGW (182 MiB) and builds locally. This takes several minutes. A Vulkan-capable GPU and driver are required.
 4. Select **Play**. Once the game starts successfully, you can remove the original extracted folder. Keep **`data-pmcs/game/`**. To move the installation, take the entire Recolored folder, including `data-pmcs/` with its saves and settings. Hold Shift while opening the launcher to repair the installation.
@@ -161,7 +172,7 @@ $env:PMCS_HOST_PGO = "use"; python tools/build_pmcs.py
 
 ---
 
-## Known Limitations (`v0.1.2-beta`)
+## Known Limitations (`v0.1.3-beta`)
 
 * **Early-Game Test Coverage:** Thoroughly tested through the opening areas, Port Prisma, `TN_RedArea`, `TN_YellowArea`, `R1_Tutorial`, and early battles. Bosses, Thing cards, late-game Cutouts, and minigames still need broader playtesting across 60–240 FPS.
 * **Full Save States (`CNFE01` USA only):**
@@ -182,6 +193,7 @@ $env:PMCS_HOST_PGO = "use"; python tools/build_pmcs.py
 * [Cambios Detallados Respecto al Original — Español (`docs/es/CHANGES_FROM_UPSTREAM.es.md`)](docs/es/CHANGES_FROM_UPSTREAM.es.md)
 * [Technical Architecture — English (`docs/TECHNICAL_ARCHITECTURE.md`)](docs/TECHNICAL_ARCHITECTURE.md)
 * [Arquitectura Técnica — Español (`docs/es/TECHNICAL_ARCHITECTURE.es.md`)](docs/es/TECHNICAL_ARCHITECTURE.es.md)
+* [Release Notes `v0.1.3-beta` (`docs/RELEASE_NOTES_v0.1.3-beta.md`)](docs/RELEASE_NOTES_v0.1.3-beta.md)
 * [Release Notes `v0.1.2-beta` (`docs/RELEASE_NOTES_v0.1.2-beta.md`)](docs/RELEASE_NOTES_v0.1.2-beta.md)
 * [Release Notes `v0.1.1-beta` (`docs/RELEASE_NOTES_v0.1.1-beta.md`)](docs/RELEASE_NOTES_v0.1.1-beta.md)
 * [Release Notes `v0.1.0-beta` (`docs/RELEASE_NOTES_v0.1.0-beta.md`)](docs/RELEASE_NOTES_v0.1.0-beta.md)

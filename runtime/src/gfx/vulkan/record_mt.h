@@ -76,7 +76,13 @@ enum class Ext : uint32_t { SlotReset = 1, DefineSet = 2, BindFuture = 3
                             , PardecideDesc = 4  // (native_draw/pardecide_ops.h)
                             , CheapibB2Exec = 5, CheapibB2Free = 6  // (cheapib b2: cheapib/cheapib_b2.h)
 #endif
+#ifdef PMCS_CNFP01
+                            , Visibility = 7
+#endif
 };
+#ifdef PMCS_CNFP01
+void replay_visibility(const std::byte* bytes, size_t size, bool execute);
+#endif
 // append one extension command (sub-opcode + payload) to STREAM; false: rejected (the caller drains and does the
 // work inline)
 bool append(PodCommands& stream, Ext op, std::span<const std::byte> payload);

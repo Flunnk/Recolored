@@ -156,6 +156,9 @@ void replay_extension(const std::byte* bytes, size_t size, bool execute) {
   }
   case Ext::DefineSet: record_tokens::replay_define(bytes, size, execute); break;
   case Ext::BindFuture: pipeline_future::replay(bytes, size, execute); break;
+#ifdef PMCS_CNFP01
+  case Ext::Visibility: replay_visibility(bytes, size, execute); break;
+#endif
 #if defined(WWHD_DECOMP_FAST)
   case Ext::PardecideDesc: native_draw::pardecide::replay_desc(bytes, size, execute); break;
   case Ext::CheapibB2Exec: case Ext::CheapibB2Free: cheapib::b2_ext(code, bytes, size, execute); break;  // (cheapib_b2.h)

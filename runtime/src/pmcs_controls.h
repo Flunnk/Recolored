@@ -50,8 +50,29 @@ struct PauseHudState {
     bool active = false;
 };
 
+enum class CardShopMode : uint8_t {
+    None = 0,
+    Buy = 1,
+    Sell = 2,
+};
+
+struct CardShopHudState {
+    bool active = false;
+    CardShopMode mode = CardShopMode::None;
+    bool detailsOpen = false;
+    bool canCancel = false;
+    bool canSecondary = false;   // Buy: Tus cartas (Y); Sell: Repartir (Y)
+    bool canDetails = false;     // Buy & Sell: Detalles (X)
+    bool canConfirm = false;     // Buy: Comprar (A); Sell: Vender (R / +)
+    bool hasFocusCard = false;   // Sell: focused card is unsold & selectable with A
+    float confirmX = 0.0f;       // Buy: l_BtnBuy pos; Sell: l_BtnSell pos (1280x720)
+    float confirmY = 0.0f;
+    bool confirmPosValid = false;
+    float focusCardX = 0.0f;     // Sell: focused card pos (1280x720)
+    float focusCardY = 0.0f;
+};
+
 bool help_visible();
-bool cursor(float& x,float& y,bool& down);
 bool shop_input(unsigned status);
 bool shop_focus(float& x,float& y,float& width,float& height);
 int menu_key();
@@ -59,6 +80,7 @@ void set_menu_key(int key);
 bool battle_hud_state(BattleHudState& out);
 bool battle_dialogue(std::string& out);
 bool pause_hud_state(PauseHudState& out);
+bool card_shop_hud_state(CardShopHudState& out);
 void on_battle_start();
 uint32_t battle_epoch();
 bool battle_prompts_enabled();

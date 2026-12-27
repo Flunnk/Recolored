@@ -2602,6 +2602,19 @@ void _emitTEXSampleTextureCode(LatteDecompilerShaderContext* shaderContext, Latt
 			src->add(",");
 			_emitTEXSampleCoordInputComponent(shaderContext, texInstruction, 1, LATTE_DECOMPILER_DTYPE_FLOAT);
 			src->add(")");
+#ifdef PMCS_CNFP01
+			// PMCS post-processing (Project Lumen Etherion v1.1.0): textureOffset already
+			// adds the physical texel. Supply only the missing part of each guest tap.
+			const auto& fetch = texInstruction->textureFetch;
+			if ((fetch.offsetX || fetch.offsetY) && texDim == Latte::E_DIM::DIM_2D &&
+				(texOpcode == GPU7_TEX_INST_SAMPLE || texOpcode == GPU7_TEX_INST_SAMPLE_L ||
+				 texOpcode == GPU7_TEX_INST_SAMPLE_LZ))
+			{
+				src->addFmt(" + vec2({}, {}) * (abs(uf_tex{}Scale) - vec2(1.0)) / vec2(textureSize({}{}, 0))",
+					fetch.offsetX / 2, fetch.offsetY / 2, fetch.textureIndex,
+					_getTextureUnitVariablePrefixName(shaderContext->shaderType), fetch.textureIndex);
+			}
+#endif
 			// avoid truncate to effectively round downwards on texel edges
 			if (ActiveSettings::ForceSamplerRoundToPrecision())
 				src->addFmt("+ vec2(1.0)/vec2(textureSize({}{}, 0))/512.0", _getTextureUnitVariablePrefixName(shaderContext->shader->shaderType), texInstruction->textureFetch.textureIndex);
@@ -2776,6 +2789,12 @@ void _emitTEXGetTextureResInfoCode(LatteDecompilerShaderContext* shaderContext, 
 		src->addFmt("ivec4 info = ivec4(textureSize({}, mip).xy, 0, levels);" _CRLF, texture);
 	else
 		src->addFmt("ivec4 info = ivec4(textureSize({}, mip), levels);" _CRLF, texture);
+#ifdef PMCS_CNFP01
+	// Match guest-space fragment coordinates even for rounded half-resolution surfaces.
+	if (dim == Latte::E_DIM::DIM_2D || dim == Latte::E_DIM::DIM_2D_ARRAY)
+		src->addFmt("info.xy = ivec2(round(vec2(info.xy) / abs(uf_tex{}Scale)));" _CRLF,
+			texInstruction->textureFetch.textureIndex);
+#endif
 
 	for (sint32 i = 0; i < 4; ++i)
 	{

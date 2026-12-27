@@ -1256,7 +1256,10 @@ VkImageView sampled_texture_view(Surface* s,const uint32_t* texWords) {
     case Latte::E_DIM::DIM_2D:type=VK_IMAGE_VIEW_TYPE_2D;break;
     case Latte::E_DIM::DIM_2D_ARRAY:type=VK_IMAGE_VIEW_TYPE_2D_ARRAY;break;
     case Latte::E_DIM::DIM_3D:type=VK_IMAGE_VIEW_TYPE_3D;break;
-    case Latte::E_DIM::DIM_CUBEMAP:type=s->arrayLayers>6?VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:VK_IMAGE_VIEW_TYPE_CUBE;break;
+    case Latte::E_DIM::DIM_CUBEMAP:
+        // Match the arrayed SPIR-V sampler for single cubes as well.
+        type=R.enabledFeatures.imageCubeArray || s->arrayLayers>6 ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE;
+        break;
     default:exception_report::raise("Unsupported Vulkan sampled texture dimension");
     }
     bool oneD=type==VK_IMAGE_VIEW_TYPE_1D||type==VK_IMAGE_VIEW_TYPE_1D_ARRAY;

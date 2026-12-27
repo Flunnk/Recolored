@@ -3,6 +3,15 @@
 All notable changes to **Recolored** (*Paper Mario: Color Splash Recompiled*) are documented in this file.
 For the upstream Wind Waker HD recompiler history, see [docs/UPSTREAM_WWHD_CHANGELOG.md](docs/UPSTREAM_WWHD_CHANGELOG.md).
 
+## [v0.1.3-beta] - 2026-12-27
+
+- **Card Shop controller support (Buy & Sell):** Selling cards relied on the Wii U touchscreen and buying missed shortcuts. You can now scroll with the stick/D-Pad, pick cards with `A`, sell with `R`/`+`, sort or open *My Cards* with `Y`, view *Details* with `X`, and cancel with `B`, with on-screen button icons (mouse still works too).
+- **Pause Menu buttons from *My Cards* or mouse:** Controller buttons stopped responding when the Pause Menu wasn't opened with the pause key from the overworld. They now work whenever the Pause Menu is open.
+- **Normal menu and dialogue speed at 60+ FPS:** Card repeat speed, dialogue option slides (*Buy / Sell / Never mind*), and shop panel animations updated once per frame, running 2×–4× too fast at 60–120 FPS. They now follow real time so every frame rate feels the same.
+- **Vulkan visuals and GPU compatibility:** Fixed white haze above 1× resolution by scaling post-processing shaders to actual texture sizes, queued GPU queries in the right order for Ruddy Road, fixed title-screen shader and cube-map errors, and added **Vulkan compatibility** profiles (`Automatic` / `Performance` / `Safe`) in `F1 → Graphics → GPU (Vulkan)`.
+
+[Download and update instructions in English and Spanish](docs/RELEASE_NOTES_v0.1.3-beta.md)
+
 ## [v0.1.2-beta] - 2026-12-26
 
 - The Windows download is about a third smaller, down from 57.6 to 38.3 MiB. The same ZIP works with US and European copies of the game.

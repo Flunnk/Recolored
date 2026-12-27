@@ -312,10 +312,6 @@ extern "C" void pmcs_world_open(Cpu*, unsigned) {
     LOG("[Plus] Weltkarte | Menue angefordert");
 }
 
-bool pmcs::cursor(float&,float&,bool&) {
-    return false;
-}
-
 namespace {
 std::atomic<uint64_t> helpUntil{};
 std::mutex g_pause_mu;
@@ -327,6 +323,18 @@ std::atomic<uint8_t> g_pause_tab{0};
 std::atomic<bool> g_pause_modal{false};
 std::atomic<int> g_items_slot{0};
 std::atomic<uint8_t> g_items_last_subtab{0xFFu};
+
+std::mutex g_card_shop_mu;
+uint64_t g_card_shop_until = 0;
+pmcs::CardShopHudState g_card_shop_state{};
+std::atomic<uint32_t> g_card_shop_presses{0};
+
+void clear_card_shop_state() {
+    g_card_shop_presses.store(0u, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(g_card_shop_mu);
+    g_card_shop_until = 0u;
+    g_card_shop_state = {};
+}
 
 bool pause_try_switch_tab(int curTab, uint32_t keys, bool allow) {
     if (!allow) return false;
@@ -396,6 +404,141 @@ bool pmcs::pause_hud_state(PauseHudState& out) {
     if (!frame || frame > g_pause_until || !g_pause_state.active) return false;
     out = g_pause_state;
     return true;
+}
+
+bool pmcs::card_shop_hud_state(CardShopHudState& out) {
+    const uint64_t frame = render::frame_count();
+    std::lock_guard<std::mutex> lk(g_card_shop_mu);
+    if (!frame || frame > g_card_shop_until || !g_card_shop_state.active) return false;
+    out = g_card_shop_state;
+    return true;
+}
+
+extern "C" void pmcs_card_shop_tick(unsigned shop) {
+    if (!shop) {
+        clear_card_shop_state();
+        return;
+    }
+    const uint64_t frame = render::frame_count();
+    const uint32_t state = ld32(shop + 0x38u);
+    if (state == 5u) {
+        // Card Shop Buy interactive state
+        const uint32_t buyLyt = ld32(shop + 0x50u);
+        const uint32_t buyBtnLyt = ld32(shop + 0xA8u);
+        const bool detailsOpen = (ld8(shop + 0x16Cu) != 0u);
+        const uint32_t dis = buyLyt ? ld32(buyLyt + 0xE0u) : 0xFFFFFFFFu;
+        const uint32_t buyBtnDis = buyBtnLyt ? ld32(buyBtnLyt + 0xE0u) : 0xFFFFFFFFu;
+        const bool canCancel = !detailsOpen && !(dis & 0x01u);
+        const bool canMyCards = !detailsOpen && !(dis & 0x02u);
+        const bool canDetails = !(dis & 0x04u);
+        const bool canBuy = !detailsOpen && !(buyBtnDis & 0x01u);
+
+        const uint32_t keys = g_card_shop_presses.exchange(0u, std::memory_order_relaxed);
+        if ((keys & input::kY) && canMyCards && buyLyt) {
+            st32(buyLyt + 0xDCu, ld32(buyLyt + 0xDCu) | 0x02u);
+        } else if ((keys & input::kX) && canDetails && buyLyt) {
+            st32(buyLyt + 0xDCu, ld32(buyLyt + 0xDCu) | 0x04u);
+        }
+
+        pmcs::CardShopHudState st{};
+        st.active = true;
+        st.mode = pmcs::CardShopMode::Buy;
+        st.detailsOpen = detailsOpen;
+        st.canCancel = canCancel;
+        st.canSecondary = canMyCards;
+        st.canDetails = canDetails;
+        st.canConfirm = canBuy;
+        const float bx = ldf32(shop + 0xBCu);
+        const float by = ldf32(shop + 0xD4u);
+        if (std::isfinite(bx) && std::isfinite(by) &&
+            std::fabs(bx) <= 640.0f && std::fabs(by) <= 360.0f &&
+            (std::fabs(bx) > 1.0f || std::fabs(by) > 1.0f)) {
+            st.confirmX = 640.0f + bx;
+            st.confirmY = 360.0f - by;
+            st.confirmPosValid = true;
+        }
+        const uint64_t until = frame + pmcs::frames_from_30hz(3);
+        std::lock_guard<std::mutex> lk(g_card_shop_mu);
+        g_card_shop_state = st;
+        g_card_shop_until = until;
+        return;
+    }
+    if (state == 14u) {
+        // Card Shop Sell interactive state
+        const uint32_t sellLyt = ld32(shop + 0x54u);
+        const uint32_t hand = ld32(shop + 0x58u);
+        const bool detailsOpen = (ld8(shop + 0x3Cu) != 0u);
+        const uint32_t dis = sellLyt ? ld32(sellLyt + 0xE0u) : 0xFFFFFFFFu;
+        const bool handLocked = !hand || (ld8(hand + 0x273u) != 0u);
+
+        bool hasTrayCards = false;
+        bool hasFocusCard = false;
+        float focusCardX = 0.0f;
+        float focusCardY = 0.0f;
+        if (hand) {
+            const uint32_t begin = ld32(hand + 0x04u);
+            const uint32_t end = ld32(hand + 0x08u);
+            const uint32_t count = (begin && end > begin) ? (end - begin) / 4u : 0u;
+            for (uint32_t i = 0; i < count && i < 256u; ++i) {
+                const uint32_t card = ld32(begin + i * 4u);
+                if (card && ld32(card + 0x120u) == 1u) {
+                    hasTrayCards = true;
+                    break;
+                }
+            }
+            const int32_t focusIdx = static_cast<int32_t>(ld32(hand + 0x5Cu));
+            if (!detailsOpen && !handLocked && begin && end > begin &&
+                focusIdx >= 0 && static_cast<uint32_t>(focusIdx) < count) {
+                const uint32_t focusCard = ld32(begin + static_cast<uint32_t>(focusIdx) * 4u);
+                if (focusCard && ld32(focusCard + 0x120u) == 0u && !(ld32(focusCard + 0x100u) & 1u)) {
+                    const uint32_t layout = ld32(focusCard + 0xECu);
+                    const uint32_t xform = layout ? ld32(layout + 0x80u) : 0u;
+                    if (xform) {
+                        const float lx = ldf32(xform + 0x20u);
+                        const float ly = ldf32(xform + 0x24u);
+                        if (std::isfinite(lx) && std::isfinite(ly) &&
+                            std::fabs(lx) <= 640.0f && std::fabs(ly) <= 360.0f) {
+                            hasFocusCard = true;
+                            focusCardX = 640.0f + lx;
+                            focusCardY = 360.0f - ly;
+                        }
+                    }
+                }
+            }
+        }
+
+        const bool canCancel = !detailsOpen && (!(dis & 0x08u) || !(dis & 0x10u));
+        const bool canSort = !detailsOpen && !(dis & 0x80u);
+        const bool canDetails = !(dis & 0x40u);
+        const bool canSell = !detailsOpen && hasTrayCards && !(dis & 0x20u);
+
+        const uint32_t keys = g_card_shop_presses.exchange(0u, std::memory_order_relaxed);
+        if ((keys & (input::kR | input::kPlus)) && canSell && sellLyt) {
+            st32(sellLyt + 0xDCu, ld32(sellLyt + 0xDCu) | 0x20u);
+        } else if ((keys & input::kY) && canSort && sellLyt) {
+            st32(sellLyt + 0xDCu, ld32(sellLyt + 0xDCu) | 0x80u);
+        } else if ((keys & input::kX) && canDetails && sellLyt) {
+            st32(sellLyt + 0xDCu, ld32(sellLyt + 0xDCu) | 0x40u);
+        }
+
+        pmcs::CardShopHudState st{};
+        st.active = true;
+        st.mode = pmcs::CardShopMode::Sell;
+        st.detailsOpen = detailsOpen;
+        st.canCancel = canCancel;
+        st.canSecondary = canSort;
+        st.canDetails = canDetails;
+        st.canConfirm = canSell;
+        st.hasFocusCard = hasFocusCard;
+        st.focusCardX = focusCardX;
+        st.focusCardY = focusCardY;
+        const uint64_t until = frame + pmcs::frames_from_30hz(3);
+        std::lock_guard<std::mutex> lk(g_card_shop_mu);
+        g_card_shop_state = st;
+        g_card_shop_until = until;
+        return;
+    }
+    clear_card_shop_state();
 }
 
 bool pmcs::help_visible() {
@@ -686,6 +829,7 @@ void pmcs::state::reset_controls() {
     worldPress=0; worldReady=0; worldMenu=false; helpUntil=0;
     g_items_slot=0; g_items_last_subtab=0xFFu;
     clear_pause_state();
+    clear_card_shop_state();
     std::lock_guard<std::mutex> lk(g_battle_mu);
     g_battle_until=0;
     g_battle_state={};
@@ -747,7 +891,7 @@ extern "C" void __wrap_imp_vpad_VPADRead(Cpu* c) {
         last=0; x=y=0; menuOpen=false; prevConfirm=false;
     }
     const auto session=menuSession.load();
-    const auto menu=session ? ld32(0x100b5f6c) : 0;
+    const auto menu=ld32(0x100b5f6c);
     if (pmcs::shop_input(status)) {
         prevConfirm=false;
         clear_pause_state();
@@ -757,7 +901,8 @@ extern "C" void __wrap_imp_vpad_VPADRead(Cpu* c) {
         worldMenu.store(false);
         menuSession.store(0);
     }
-    if(menu && frame && (field==FieldMenu::Open || worldMenu.load()) && ld32(menu)==2) {
+    const bool menuInteractive = (menu && frame && ld32(menu)==2u);
+    if(menuInteractive) {
         prevConfirm=false;
         menuSession.store(frame+1);
         if(!menuOpen) {
@@ -811,6 +956,38 @@ extern "C" void __wrap_imp_vpad_VPADRead(Cpu* c) {
         clear_pause_state();
         LOG("[Plus] Menue geschlossen");
         last=0;
+    }
+
+    // Card Shop Buy & Sell controller mapping (mouse takes priority when active).
+    pmcs::CardShopHudState cs{};
+    if (pmcs::card_shop_hud_state(cs)) {
+        prevConfirm = false;
+        if (ld16(status + 0x56)) {
+            g_card_shop_presses.store(0u, std::memory_order_relaxed);
+            return;
+        }
+        const uint32_t pressed = ld32(status + 4u);
+        g_card_shop_presses.fetch_or(pressed & (input::kX | input::kY | input::kR | input::kPlus),
+                                     std::memory_order_relaxed);
+        if (cs.mode == pmcs::CardShopMode::Buy) {
+            uint32_t clearMask = input::kX | input::kY;
+            if (cs.detailsOpen) {
+                clearMask |= input::kA | input::kLeft | input::kRight | input::kUp | input::kDown | 0x3C000000u;
+                stf32(status + 12, 0.0f);
+                stf32(status + 16, 0.0f);
+            }
+            for (uint32_t off : {0u, 4u, 8u}) st32(status + off, ld32(status + off) & ~clearMask);
+        } else if (cs.mode == pmcs::CardShopMode::Sell) {
+            uint32_t clearMask = input::kX | input::kY | input::kR | input::kPlus |
+                                 input::kUp | input::kDown | 0x18000000u;
+            stf32(status + 16, 0.0f);
+            if (cs.detailsOpen) {
+                clearMask |= input::kA | input::kLeft | input::kRight | 0x24000000u;
+                stf32(status + 12, 0.0f);
+            }
+            for (uint32_t off : {0u, 4u, 8u}) st32(status + off, ld32(status + off) & ~clearMask);
+        }
+        return;
     }
 
     // Battle card phase controls:

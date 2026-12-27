@@ -16,6 +16,9 @@
 #include <filesystem>
 #include "guest_addr.h"
 #include "pmcs_addrs.h"
+#if defined(PMCS_CNFP01) && defined(_WIN32)
+#include "gfx/vulkan/pmcs_compatibility.h"
+#endif
 #ifdef PMCS_CNFE01
 #include "pmcs_state.h"
 #endif
@@ -604,6 +607,19 @@ int main(int argc, char** argv) {
     mods::code::startup(argc, argv);
 #endif
     apply_portable_mode();
+#if defined(PMCS_CNFP01) && defined(_WIN32)
+    {
+        namespace compat = pmcs::compat;
+        std::string saved;
+        hostui::get(compat::setting, saved);
+        const char* overrideMode = getenv(compat::variable);
+        compat::overridden = overrideMode && *overrideMode;
+        compat::startup = compat::parse(compat::overridden ? overrideMode : saved.c_str());
+        compat::safe_defaults(compat::startup, reporthdr::kVulkanCpuPaths, [](const char* name, const char* value) {
+            if (!getenv(name)) _putenv_s(name, value);
+        });
+    }
+#endif
     default_vulkan_cpu_paths();
 #ifdef _WIN32
     // Windows sleeps in steps of the system timer (15.6 ms by default): sleep_for(1 ms) took

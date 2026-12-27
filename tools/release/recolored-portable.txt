@@ -1,4 +1,4 @@
-Recolored v0.1.2-beta | Windows x64 | Vulkan
+Recolored v0.1.3-beta | Windows x64 | Vulkan
 
 1. Extract the entire ZIP to a short, writable path such as C:\Games\Recolored.
 2. Open "Paper Mario Color Splash Recompiled.exe" and select your own extracted
@@ -27,5 +27,5 @@ Recolored v0.1.2-beta | Windows x64 | Vulkan
 
 Local files and saves / Archivos locales y partidas: data-pmcs/
 Build log / Registro de compilación: data-pmcs/build.log
-Source / Código fuente (MPL 2.0): https://github.com/Flunnk/Recolored/tree/v0.1.2-beta
+Source / Código fuente (MPL 2.0): https://github.com/Flunnk/Recolored/tree/v0.1.3-beta
 Modified launcher and installer sources are included in tools/.

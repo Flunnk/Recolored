@@ -413,14 +413,22 @@ def patch_guest():
         f"if ((c->lr==0x{H(0x02430310)}u && c->r[0]==4) || (c->lr==0x{H(0x0241F58C)}u && c->r[0]==0)) c->r[0]=1; "
         f"/* {H(0x0242C1E0)}: Paperyze + Pause Cards */"
     )
-    paperyze_new = (
+    paperyze_prev3 = (
         f"c->r[0] = ld32(c->r[29]+0x68); "
         f"if ((c->lr==0x{H(0x02430310)}u && c->r[0]==4) || (c->lr==0x{H(0x0241F58C)}u && (c->r[0]==0 || c->r[0]==3))) c->r[0]=1; "
         f"/* {H(0x0242C1E0)}: Paperyze + Pause Cards v2 */"
     )
-    paperyze_src = find_code_file_any((paperyze_new, paperyze_prev2, paperyze_prev1, paperyze_orig), "paperyze_layout")
+    paperyze_new = (
+        f"c->r[0] = ld32(c->r[29]+0x68); "
+        f"if ((c->lr==0x{H(0x02430310)}u && c->r[0]==4) || "
+        f"(c->lr==0x{H(0x0241F58C)}u && (c->r[0]==0 || c->r[0]==3)) || "
+        f"c->lr==0x{H(0x02623AB4)}u) c->r[0]=1; "
+        f"/* {H(0x0242C1E0)}: Paperyze + Pause Cards + Card Shop Sell */"
+    )
+    paperyze_src = find_code_file_any((paperyze_new, paperyze_prev3, paperyze_prev2, paperyze_prev1, paperyze_orig), "paperyze_layout")
     paperyze_txt = gen_text(paperyze_src)
-    paperyze_old = (paperyze_prev2 if paperyze_prev2 in paperyze_txt else
+    paperyze_old = (paperyze_prev3 if paperyze_prev3 in paperyze_txt else
+                    paperyze_prev2 if paperyze_prev2 in paperyze_txt else
                     paperyze_prev1 if paperyze_prev1 in paperyze_txt else paperyze_orig)
     replace_exact(paperyze_old, paperyze_new, "paperyze_layout")
     replace_exact(
@@ -1191,6 +1199,57 @@ def patch_guest():
         "item_despawn_blink_30hz",
     )
 
+    # 21. Pad::Update auto-repeat countdown (EUR 0x0243BCFC / USA 0x0243BC20, code_036.c):
+    #     Initial repeat delay (+0x30 = 8) and interval (+0x2C = 4) are 30 Hz counts.
+    #     Pace the integer countdown at 30 Hz while preserving 0 -> 0xFFFFFFFF wrap semantics.
+    replace_exact(
+        f"{{ uint64_t t = (uint64_t)c->r[6] + 0xFFFFFFFFu; c->r[6] = (uint32_t)t; c->xer_ca = (uint8_t)(t >> 32); }} cr0_rc(c, c->r[6]); /* {H(0x0243BCFC)}: 34C6FFFF */",
+        f"{{ extern uint32_t pmcs_countdown_30hz(unsigned, uint32_t); uint32_t _old = c->r[6]; c->r[6] = _old ? pmcs_countdown_30hz(c->r[30] ^ 0x43B648u, _old) : 0xFFFFFFFFu; c->xer_ca = _old ? 1u : 0u; }} cr0_rc(c, c->r[6]); /* {H(0x0243BCFC)}: pad repeat 30hz */",
+        "pad_repeat_30hz",
+    )
+
+    # 22. Card Shop main update hook & unscaled +1.0f/frame UI tweens (code_052.c):
+    #     Publish Buy/Sell HUD state and dispatch controller shortcuts (Y/X/R/+), and scale
+    #     Buy shelf scroll, Sell panel tween, and Buy button slide tween by delta30.
+    replace_exact(
+        f"PPC_ENTER(0x{H(0x02622010)}u);",
+        f"PPC_ENTER(0x{H(0x02622010)}u); {{ extern void pmcs_card_shop_tick(unsigned); pmcs_card_shop_tick(c->r[3]); }}",
+        "card_shop_tick",
+    )
+    for eur_addr, opc, src_f, dst_f in (
+        (0x0262473C, "ED86F82A", 6, 12),   # Buy shelf vertical scroll
+        (0x026247B4, "EC67F82A", 7, 3),    # Sell panel tween
+        (0x02621394, "EC0CF82A", 12, 0),   # Buy floating Comprar button slide X
+        (0x026213EC, "EC60F82A", 0, 3),    # Buy floating Comprar button slide Y
+    ):
+        replace_exact(
+            f"{{ double v = to_single(c->f[{src_f}].ps0 + c->f[31].ps0); c->f[{dst_f}].ps0 = v; c->f[{dst_f}].ps1 = v; }} /* {H(eur_addr)}: {opc} */",
+            f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[{src_f}].ps0 + c->f[31].ps0 * (double)pmcs_delta30()); c->f[{dst_f}].ps0 = v; c->f[{dst_f}].ps1 = v; }} /* {H(eur_addr)}: card shop tween 30hz */",
+            f"card_shop_tween_{H(eur_addr)}",
+        )
+
+    # 23. Dialogue choice cursor slide tween (EUR 0x025E42D0 / USA 0x025E41F4, code_050.c):
+    #     Scale +1.0f/frame progress step by delta30 so WdwSelect highlight glides smoothly at >= 60 FPS.
+    replace_exact(
+        f"{{ double v = to_single(c->f[10].ps0 + c->f[13].ps0); c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {H(0x025E42D0)}: ED8A682A */",
+        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[10].ps0 + c->f[13].ps0 * (double)pmcs_delta30()); c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {H(0x025E42D0)}: select cursor tween 30hz */",
+        "select_cursor_tween_30hz",
+    )
+
+    # 24. Card Shop Sell hand pad getters (f_0242C0BC, EUR 0x0242C228..0x0242C23C, code_036.c):
+    #     f_0242BCF0/f_0242BD98/f_0242BE40 return 0 when hand+0x68 == 5 (Card Shop Sell).
+    #     Temporarily map 5 -> 1 across those three input-getter calls and restore 5 immediately.
+    replace_exact(
+        f"c->lr = 0x{H(0x0242C22C)}u; f_{H(0x0242BDCC)}(c); /* {H(0x0242C228)}: 4BFFFBA5 */",
+        f"{{ uint32_t _sell_mode = ld32(c->r[29] + 0x68u); if (_sell_mode == 5u) st32(c->r[29] + 0x68u, 1u); c->lr = 0x{H(0x0242C22C)}u; f_{H(0x0242BDCC)}(c); /* {H(0x0242C228)}: sell hand pad enter */",
+        "sell_hand_pad_enter",
+    )
+    replace_exact(
+        f"c->lr = 0x{H(0x0242C240)}u; f_{H(0x0242BF1C)}(c); /* {H(0x0242C23C)}: 4BFFFCE1 */",
+        f"c->lr = 0x{H(0x0242C240)}u; f_{H(0x0242BF1C)}(c); if (_sell_mode == 5u) st32(c->r[29] + 0x68u, 5u); }} /* {H(0x0242C23C)}: sell hand pad exit */",
+        "sell_hand_pad_exit",
+    )
+
     touched.extend(patch_things())
     touched.extend(patch_events())
     return tuple(flush_gen(touched))
@@ -1254,6 +1313,12 @@ _PATCHED_EUR_SITES = [
     0x0257EB58,
     # World Map node-arrival input cooldown timer (code_055.c)
     0x02672D54,
+    # Pad::Update auto-repeat countdown (code_036.c, USA 0x0243BC20)
+    0x0243BCFC,
+    # Card Shop main update, Sell/Buy shelf tweens (code_052.c, USA 0x02621F34) & Buy button tween (USA 0x026212B8)
+    0x02622010, 0x02621394,
+    # Dialogue choice WdwSelect cursor slide tween (code_050.c, USA 0x025E41F4)
+    0x025E42D0,
 ]
 
 host_only = "--host-only" in sys.argv
@@ -1416,12 +1481,14 @@ elif _host_pgo == "use":
     print(f"[build_pmcs] PGO use enabled <- {_pgo_data}", flush=True)
 replacements = ["main","background_shaders","gfx/vulkan/pipeline_worker","gfx/vulkan/pipeline_demand","gfx/vulkan/shaders","threads","hle/coreinit_mem","hle/fs","hle/ax","gfx/vulkan/draw","gfx/vulkan/backend","gfx/vulkan/surfaces","gfx/vulkan/overlay_sdl","gfx/vulkan/present","overlay/overlay"]
 replacements += ["gx2/gx2_core","hle/system_stubs","gfx/vulkan/buffer_cache","gfx/renderer","report_header","remote_pad/remote_pad","platform/input_sdl","platform/thread_sampler","gfx/vulkan/record_worker","write_watch","gfx/vulkan/shader_compiler"]
+replacements.append("gfx/vulkan/record_mt")
 support_ui = ["mods/manager","mods/packages","mods/game_progress","mods/item_ring",
               "editor/demo_names","editor/model_import","editor/mcp"]
 if BUILD_NAME == "CNFE01":
     replacements.append("savestate")
 runtime = replacements + ["hle/color_splash","hle/pmcs_movie","pmcs_controls","pmcs_manual","pmcs_things","pmcs_shop","pmcs_events","pmcs_unpack","platform/pmcs_title",
-                          "../third_party/cemu/Cafe/HW/Latte/LegacyShaderDecompiler/LatteDecompilerEmitGLSL"]
+                          "../third_party/cemu/Cafe/HW/Latte/LegacyShaderDecompiler/LatteDecompilerEmitGLSL",
+                          "../third_party/cemu/Cafe/HW/Latte/LegacyShaderDecompiler/LatteDecompilerAnalyzer"]
 gui = ["tools/installer/gui/setup_gui.cpp","tools/installer/gui/console_setup_win.cpp",
        imgui+"/backends/imgui_impl_sdl3.cpp",imgui+"/backends/imgui_impl_sdlrenderer3.cpp",
        "cmake/windows/utf8_startup.cpp"]
@@ -1468,7 +1535,7 @@ def compile_host(src):
         extra.append("-DWWHD_MSGQ_FAST=1")
     if src.endswith("/mods/item_ring.cpp"):
         extra.append("-D_USE_MATH_DEFINES")
-    if "/vulkan/" in src or src.endswith(("/gx2/gx2_core.cpp","/overlay/overlay.cpp","/pmcs_manual.cpp","/LatteDecompilerEmitGLSL.cpp")):
+    if "/vulkan/" in src or src.endswith(("/gx2/gx2_core.cpp","/overlay/overlay.cpp","/pmcs_manual.cpp","/LatteDecompilerEmitGLSL.cpp","/LatteDecompilerAnalyzer.cpp")):
         extra = ["-I"+str(vk_headers),"-DVK_NO_PROTOTYPES","-DVK_ENABLE_BETA_EXTENSIONS","-DENABLE_VULKAN=1",
                  '-DWWHD_PIPELINE_RUNTIME_ID="pmcs-v3"',
                  "-DWWHD_VK_SMOOTH=1","-DWWHD_HDR_OUTPUT=1","-include","runtime/third_party/cemu/cemu_shim.h",
