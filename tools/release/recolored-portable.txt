@@ -1,4 +1,4 @@
-Recolored v0.1.0-beta | Windows x64 | Vulkan
+Recolored v0.1.1-beta | Windows x64 | Vulkan
 
 1. Extract the entire ZIP to a short, writable path such as C:\Games\Recolored.
 2. Open "Paper Mario Color Splash Recompiled.exe" and select your own extracted

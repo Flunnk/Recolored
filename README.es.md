@@ -9,7 +9,7 @@
 </p>
 
 > [!NOTE]
-> **Estado del proyecto: Pre-release beta temprana (`v0.1.0-beta`)** — Disponible como paquete portátil para Windows y como código fuente mientras continúan las pruebas (el inicio del juego, combates y controles ya funcionan bien, mientras que jefes, cartas Cosa, recortes avanzados y minijuegos aún requieren más pruebas).
+> **Estado del proyecto: Pre-release beta temprana (`v0.1.1-beta`)** — Disponible como paquete portátil para Windows y como código fuente mientras continúan las pruebas (el inicio del juego, combates y controles ya funcionan bien, mientras que jefes, cartas Cosa, recortes avanzados y minijuegos aún requieren más pruebas).
 
 Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de ***Paper Mario: Color Splash*** (Wii U), enfocado en soporte completo para la versión **USA (`CNFE01`)** (conservando los mapeos de **EUR `CNFP01`**), **FPS nativos reales desbloqueados (30–240+ FPS)**, **Full Save States**, **controles cómodos en una sola pantalla con mouse híbrido** y grandes **optimizaciones de CPU, Vulkan y stuttering**.
 
@@ -40,7 +40,7 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
 * Corrige subsistemas dependientes de la tasa de fotogramas:
   * **Comandos de acción y timing en combate:** Presupuesto fraccional a 60 Hz (`TickBudget` / `ActionSamples`) para evitar que `BtlActionCommandMgr::Update` descarte pulsaciones a 120 FPS (incluso una pulsación de **`A` de 1 fotograma a 120 FPS** logra *«Genial»*). `HammerWait`, `FlowerWait` y `TimingWait` duran exactamente **1.367 s** tanto a 30 como a 120 FPS.
   * **Animaciones y UI de combate:** Acercamiento de Mario (`_MovePosition`), integración vertical de gravedad, aceleración de pintado de cartas, tweens de selección, relojes separados de auto-repeat (`RepeatSamples`), retraso del botín enemigo y medidor de subida de tinta máxima (`PMeterLayout`).
-  * **Diálogos y NPCs:** Velocidad/esperas de texto, temporizadores de `RunAway`/`Chase` y recuperación de fotogramas saltados por `waitframe(1.0f)` en `pmcs_frac_loop60()` para que los enemigos perseguidores (como el Shy Guy de `TN_YellowArea` y Goombas) corran al 100% a 90–120+ FPS.
+  * **Diálogos, transiciones y NPCs:** Velocidad/esperas de texto, caminata al entrar/salir de zonas y escaleras (`fld::player::UpdateMove`), temporizador de llegada en el mapa del mundo >60 FPS (`wmap_arrival_timer`), duración y parpadeo de cartas/monedas/corazones/pintura soltados (`16.33 s` a 30 Hz), temporizadores de `RunAway`/`Chase` y recuperación de fotogramas saltados por `waitframe(1.0f)` en `pmcs_frac_loop60()` para que los enemigos perseguidores (como el Shy Guy de `TN_YellowArea` y Goombas) corran al 100% a 90–120+ FPS.
   * **Acompañantes (Sprints 2.6 y 2.7):** Solucionado el atasco de Peach y Toad en las escaleras de Puerto Prisma (`pmcs_party_step_assist`) y el bloqueo de Toad al primer paso hacia la izquierda en el muelle (`pmcs_party_contact`).
 * **QoL opcional — `Fast battle card menu (QoL)`** (`F1 → Graphics`, activo por defecto en todos los FPS, incluido 30 FPS): acelera paneles y bandejas del menú de cartas ~2.5× manteniendo el desplazamiento, la colocación y los comandos de acción a velocidad original (1.0×).
 
@@ -98,7 +98,7 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
 
 ## Instalación portátil para Windows x64
 
-1. Descarga [Recolored-v0.1.0-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/Recolored-v0.1.0-beta-windows-x86_64.zip) y [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/SHA256SUMS.txt). Compara la suma con el resultado de `Get-FileHash .\Recolored-v0.1.0-beta-windows-x86_64.zip` en PowerShell.
+1. Descarga [Recolored-v0.1.1-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.1-beta/Recolored-v0.1.1-beta-windows-x86_64.zip) y [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.1-beta/SHA256SUMS.txt). Compara la suma con el resultado de `Get-FileHash .\Recolored-v0.1.1-beta-windows-x86_64.zip` en PowerShell.
 2. Extrae todo el ZIP en una carpeta con permisos de escritura. Abre **Paper Mario Color Splash Recompiled.exe** y selecciona tu carpeta del juego extraído con `code/main.rpx`, `content/` y `meta/`.
 3. Deja unos 10 GiB libres. El asistente comprueba la versión USA (`CNFE01`) o EUR (`CNFP01`), copia y verifica `code/`, `content/` y `meta/` en `data-pmcs/game/`, descarga LLVM-MinGW (182 MiB) y compila el juego en tu equipo. El proceso tarda varios minutos. Necesitas una GPU y un controlador compatibles con Vulkan.
 4. Pulsa **Play**. Cuando compruebes que el juego arranca, puedes eliminar la carpeta extraída original. Conserva **`data-pmcs/game/`**. Para trasladar la instalación, mueve toda la carpeta de Recolored, incluida `data-pmcs/` con tus partidas y ajustes. Mantén Mayús al abrir el lanzador para reparar la instalación.
@@ -140,7 +140,7 @@ Para ejecutarlo, abre **`Paper Mario Color Splash Recompiled.exe`** o directamen
 
 ---
 
-## Limitaciones conocidas (`v0.1.0-beta`)
+## Limitaciones conocidas (`v0.1.1-beta`)
 
 * **Cobertura de pruebas:** Probado principalmente al inicio del juego (`TN_PortArea`, `TN_RedArea`, `TN_YellowArea`, `R1_Tutorial` y primeros combates). Faltan pruebas extensas en jefes, Cosas, recortes avanzados y minijuegos a 60–240 FPS.
 * **Full Save States (solo `CNFE01` USA):**
@@ -160,6 +160,7 @@ Para ejecutarlo, abre **`Paper Mario Color Splash Recompiled.exe`** o directamen
 * [Detailed Changes From Upstream — English (`docs/CHANGES_FROM_UPSTREAM.md`)](docs/CHANGES_FROM_UPSTREAM.md)
 * [Arquitectura técnica — Español (`docs/es/TECHNICAL_ARCHITECTURE.es.md`)](docs/es/TECHNICAL_ARCHITECTURE.es.md)
 * [Technical Architecture — English (`docs/TECHNICAL_ARCHITECTURE.md`)](docs/TECHNICAL_ARCHITECTURE.md)
+* [Notas de lanzamiento `v0.1.1-beta` (`docs/RELEASE_NOTES_v0.1.1-beta.md`)](docs/RELEASE_NOTES_v0.1.1-beta.md)
 * [Notas de lanzamiento `v0.1.0-beta` (`docs/RELEASE_NOTES_v0.1.0-beta.md`)](docs/RELEASE_NOTES_v0.1.0-beta.md)
 * [Changelog original de ZeldaWWHDRecomp (`docs/UPSTREAM_WWHD_CHANGELOG.md`)](docs/UPSTREAM_WWHD_CHANGELOG.md)
 

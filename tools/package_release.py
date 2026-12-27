@@ -10,7 +10,7 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "v0.1.0-beta"
+VERSION = "v0.1.1-beta"
 LAUNCHER = "Paper Mario Color Splash Recompiled.exe"
 REGIONS = ("CNFE01", "CNFP01")
 OUTPUT = ROOT / "build/release"

@@ -3,6 +3,19 @@
 All notable changes to **Recolored** (*Paper Mario: Color Splash Recompiled*) are documented in this file.
 For the upstream Wind Waker HD recompiler history, see [docs/UPSTREAM_WWHD_CHANGELOG.md](docs/UPSTREAM_WWHD_CHANGELOG.md).
 
+## [v0.1.1-beta] - 2026-12-26
+
+High-FPS timing fixes and portable Windows installer improvements.
+
+### Fixed
+- **Zone-Entry, Stair & Scripted Walk Speed (`fld::player::UpdateMove`, patch `# 18`):** Added `pmcs::FractionalMoveTimer` (`runtime/src/pmcs_ticks.h`), transient `GuestClocks::updateMoves` and `pmcs_update_move_init` / `pmcs_update_move_scale` / `pmcs_update_move_finish` (`runtime/src/pmcs_events.cpp`), and 3-site hooks on USA `f_0257EA7C` / EUR `f_0257EB58` (`tools/build_pmcs.py`). Fixes Mario walking out of zone transitions (`as_map_link.bin.lz` / `mapLinkEnterMario`), stair entries/exits, `FallMove`, and 15 map scripts at 2×–8× speed at 60–240+ FPS, preserving exact total distance (`frames * speed`) and authentic 30 FPS duration without altering the `v2.2` save-state format or expiring while paused in `F1`.
+- **World Map >60 FPS Node-Arrival Control Lock (`wmap_arrival_timer`, patch `# 19`):** Patched the 5-frame (`60 Hz`) arrival cooldown in `f_02672B48` (USA) / `f_02672C24` (EUR) (`tools/build_pmcs.py`) to accumulate fractionally via `pmcs_frac_add_i`. Fixes `int16_t` truncation of `delta60 < 1.0` freezing the timer at `0` and locking level-entry and movement controls whenever Mario stopped on a World Map node at 90+ FPS.
+- **Overworld Dropped-Item Despawn & Blink Rate Above 30 FPS (`item_despawn_lifetime_30hz` & `item_despawn_blink_30hz`, patch `# 20`):** Patched the unscaled `+1/frame` despawn lifetime (`340` solid + `150` blink = `490` frames @ 30 Hz = `16.33 s`) and `2`-frame blink phase counters in `f_022C1EFC` (USA) / `f_022C1F88` (EUR) (`tools/build_pmcs.py`) via `pmcs_countup_30hz` with distinct per-counter keys (`c->r[31] ^ 0x2C1F4Cu` and `c->r[31] ^ 0x2C1FF4u`). Keeps dropped Battle Cards, coins, hearts, and paint pickups on the ground for the full authentic `16.33 s` (`11.33 s` solid + `5.00 s` blinking at `15 Hz`) at 60–240+ FPS.
+
+### Added
+- **High-FPS Timer Unit Tests:** Expanded `runtime/tools/pmcs_ticks_test.cpp` with regression tests for `FractionalMoveTimer` and `CountUp30Hz` dropped-item lifetime/blink cadence across `30, 40, 60, 90, 120, 180, 240` FPS (including recycled slot resets and irregular deltas).
+- **Portable Windows Installer Package:** Self-contained local Loadiine build packaging (`tools/package_release.py`, `fc7989c`), relocatable `data-pmcs/game/` copy and verification (`83216c0`), and automatic removal of downloaded LLVM-MinGW (~715 MiB freed) after a successful build (`138149e`).
+
 ## [v0.1.0-beta] - 2026-12-26
 
 First public beta release of **Recolored**, forked from [`Kaito-Shirakumo/Project-Lumen-Etherion`](https://github.com/Kaito-Shirakumo/Project-Lumen-Etherion) (`v1.0.0`, commit `db644e0`, formerly `Prototyp-Project-Lumen-Etherion`) and built on [`ZeldaWWHDRecomp`](https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp).

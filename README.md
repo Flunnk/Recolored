@@ -9,7 +9,7 @@
 </p>
 
 > [!NOTE]
-> **Project Status: Early Beta Pre-Release (`v0.1.0-beta`)** — Available as a portable Windows package and source code while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
+> **Project Status: Early Beta Pre-Release (`v0.1.1-beta`)** — Available as a portable Windows package and source code while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
 
 A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: Color Splash*** (Wii U), focused on **USA (`CNFE01`)** support (while maintaining **EUR `CNFP01`** address mappings), **True Native High Framerate (30–240+ FPS)**, **Full Save States**, **single-screen controller + hybrid mouse usability**, and major **CPU/Vulkan performance & stutter optimizations**.
 
@@ -40,7 +40,7 @@ A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: C
 * Fixes frame-rate-dependent game logic across major subsystems:
   * **Battle Action Commands & Timing:** Fractional 60 Hz tick budget (`TickBudget` / `ActionSamples`) stops `BtlActionCommandMgr::Update` from dropping button taps at 120 FPS (even a **1-frame `A` tap at 120 FPS** registers `"Great"`). `HammerWait`, `FlowerWait`, and `TimingWait` match 30 FPS duration (**1.367 s** at both 30 and 120 FPS).
   * **Battle Animations & UI:** Fixed Mario's approach clamp (`_MovePosition`), vertical gravity integration, card painting acceleration, battle card selection/tween speeds, separated auto-repeat clocks (`RepeatSamples`), enemy loot drop delays, and hammer max-paint level-up meter animations (`PMeterLayout`).
-  * **Dialogues & Field NPCs:** Paced dialogue text scrolling/waits, `RunAway`/`Chase` direction timers, and recovered skipped `waitframe(1.0f)` ticks in `pmcs_frac_loop60()` so chasing enemies (e.g., Shy Guy in `TN_YellowArea`, Goombas) move at full speed at 90–120+ FPS.
+  * **Dialogues, Transitions & Field NPCs:** Paced dialogue text scrolling/waits, zone-transition/stair/scripted walk speed (`fld::player::UpdateMove`), World Map >60 FPS arrival cooldown (`wmap_arrival_timer`), dropped Battle Cards/coins/hearts/paint despawn lifetime and blink rate (`16.33 s` @ 30 Hz), `RunAway`/`Chase` direction timers, and recovered skipped `waitframe(1.0f)` ticks in `pmcs_frac_loop60()` so chasing enemies (e.g., Shy Guy in `TN_YellowArea`, Goombas) move at full speed at 90–120+ FPS.
   * **Party Followers (Sprints 2.6 & 2.7):** Fixed Peach and Toad getting stuck on the Port Prisma stairs (`pmcs_party_step_assist`) and Toad blocking Mario's first leftward step on the dock (`pmcs_party_contact`).
 * **Optional QoL — `Fast battle card menu (QoL)`** (`F1 → Graphics`, enabled by default at all framerates including 30 FPS): speeds up battle menu panels and tray transitions by ~2.5× while keeping card scrolling, placement, and combat action commands at authentic 1.0× speed.
 
@@ -99,7 +99,7 @@ A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: C
 
 ## Portable setup for Windows x64
 
-1. Download [Recolored-v0.1.0-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/Recolored-v0.1.0-beta-windows-x86_64.zip) and [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.0-beta/SHA256SUMS.txt). Compare the checksum with `Get-FileHash .\Recolored-v0.1.0-beta-windows-x86_64.zip` in PowerShell.
+1. Download [Recolored-v0.1.1-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.1-beta/Recolored-v0.1.1-beta-windows-x86_64.zip) and [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.1-beta/SHA256SUMS.txt). Compare the checksum with `Get-FileHash .\Recolored-v0.1.1-beta-windows-x86_64.zip` in PowerShell.
 2. Extract the entire ZIP to a writable folder. Run **Paper Mario Color Splash Recompiled.exe** and select your own extracted game folder with `code/main.rpx`, `content/` and `meta/`.
 3. Allow about 10 GiB of free space. Setup validates the USA (`CNFE01`) or EUR (`CNFP01`) dump, copies and verifies `code/`, `content/` and `meta/` under `data-pmcs/game/`, downloads LLVM-MinGW (182 MiB) and builds locally. This takes several minutes. A Vulkan-capable GPU and driver are required.
 4. Select **Play**. Once the game starts successfully, you can remove the original extracted folder. Keep **`data-pmcs/game/`**. To move the installation, take the entire Recolored folder, including `data-pmcs/` with its saves and settings. Hold Shift while opening the launcher to repair the installation.
@@ -161,7 +161,7 @@ $env:PMCS_HOST_PGO = "use"; python tools/build_pmcs.py
 
 ---
 
-## Known Limitations (`v0.1.0-beta`)
+## Known Limitations (`v0.1.1-beta`)
 
 * **Early-Game Test Coverage:** Thoroughly tested through the opening areas, Port Prisma, `TN_RedArea`, `TN_YellowArea`, `R1_Tutorial`, and early battles. Bosses, Thing cards, late-game Cutouts, and minigames still need broader playtesting across 60–240 FPS.
 * **Full Save States (`CNFE01` USA only):**
@@ -182,6 +182,7 @@ $env:PMCS_HOST_PGO = "use"; python tools/build_pmcs.py
 * [Cambios Detallados Respecto al Original — Español (`docs/es/CHANGES_FROM_UPSTREAM.es.md`)](docs/es/CHANGES_FROM_UPSTREAM.es.md)
 * [Technical Architecture — English (`docs/TECHNICAL_ARCHITECTURE.md`)](docs/TECHNICAL_ARCHITECTURE.md)
 * [Arquitectura Técnica — Español (`docs/es/TECHNICAL_ARCHITECTURE.es.md`)](docs/es/TECHNICAL_ARCHITECTURE.es.md)
+* [Release Notes `v0.1.1-beta` (`docs/RELEASE_NOTES_v0.1.1-beta.md`)](docs/RELEASE_NOTES_v0.1.1-beta.md)
 * [Release Notes `v0.1.0-beta` (`docs/RELEASE_NOTES_v0.1.0-beta.md`)](docs/RELEASE_NOTES_v0.1.0-beta.md)
 * [Upstream ZeldaWWHDRecomp Changelog (`docs/UPSTREAM_WWHD_CHANGELOG.md`)](docs/UPSTREAM_WWHD_CHANGELOG.md)
 
