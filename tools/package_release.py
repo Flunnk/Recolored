@@ -10,13 +10,14 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "v0.1.1-beta"
+VERSION = "v0.1.2-beta"
 LAUNCHER = "Paper Mario Color Splash Recompiled.exe"
 REGIONS = ("CNFE01", "CNFP01")
+SUPPORT = "sdk/host/shared/sdk_support.a"
 OUTPUT = ROOT / "build/release"
 FILES = (
     "LICENSE", "runtime/assets/sci/language.txt", "tools/build_pmcs.py", "tools/rpx.py",
-    "sdk/runtime/SDL3.dll", "sdk/runtime/libusb-1.0.dll",
+    "sdk/runtime/libusb-1.0.dll",
     "sdk/include/ppc.h", "sdk/include/guest_addr.h", "sdk/include/recomp_table.h",
     "tools/installer/gui/setup_gui.cpp",
     *("tools/installer/" + name for name in (
@@ -66,17 +67,13 @@ def package():
     pins = json.loads((ROOT / "tools/release/python-windows-files.json").read_text())
     for name, digest in pins["files"].items():
         src = ROOT / "tools/python" / name
-        # Git normalizes the mixed line endings of Python's license.
-        raw = src.read_bytes()
-        if name == "LICENSE.txt":
-            raw = raw.replace(b"\r\n", b"\n")
-            digest = "939d8e9fa591cbaff0d51e777edb4c1002045d2600ce43a1ae28530cecfc5b88"
-        if sha256(raw) != digest:
+        if sha256(src.read_bytes()) != digest:
             raise ValueError(f"Unexpected embedded Python file: {name}")
         files["tools/python/" + name] = src
 
     sdk = dict(version=VERSION, platform="windows-x86_64", regions={})
     shared = {}
+    support_digest = None
     for region in REGIONS:
         folder = ROOT / "build/release-host" / region
         host = json.loads((folder / "host.json").read_text())
@@ -95,16 +92,25 @@ def package():
             dest = host_input(arg, region)
             source = ROOT / arg
             if dest.startswith("sdk/host/"):
-                dest = shared.setdefault(sha256(source.read_bytes()), dest)
+                digest = sha256(source.read_bytes())
+                if source.name == "sdk_support.a":
+                    if support_digest is not None and digest != support_digest:
+                        raise ValueError(f"Regional sdk_support.a differs for {region}")
+                    support_digest = digest
+                    dest = SUPPORT
+                else:
+                    dest = shared.setdefault(digest, dest)
             files.setdefault(dest, source)
             args.append(dest)
+        if args.count(SUPPORT) != 1:
+            raise ValueError(f"Expected one support archive for {region}")
         sdk["regions"][region] = args
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
     target = OUTPUT / f"Recolored-{VERSION}-windows-x86_64.zip"
     with tempfile.TemporaryDirectory(dir=OUTPUT) as tmp:
         archive = Path(tmp) / target.name
-        with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=6) as z:
+        with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=9) as z:
             for name, source in sorted(files.items()):
                 if source.is_symlink() or not source.resolve().is_relative_to(ROOT):
                     raise ValueError(f"Unexpected source: {source}")

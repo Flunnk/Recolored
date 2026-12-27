@@ -296,8 +296,9 @@ def build_game(pkg, data, game, manifest, emit, toolchain, work):
     stage = work / "app"
     (stage / "bin").mkdir(parents=True)
     (work / EXE).replace(stage / EXE)
-    for dll in ("SDL3.dll", "libusb-1.0.dll"):
-        shutil.copyfile(pkg / "sdk/runtime" / dll, stage / "bin" / dll)
+    # The launcher and the installed game use the same SDL build.
+    shutil.copyfile(pkg / "SDL3.dll", stage / "bin/SDL3.dll")
+    shutil.copyfile(pkg / "sdk/runtime/libusb-1.0.dll", stage / "bin/libusb-1.0.dll")
     shutil.copyfile(pkg / "portable.txt", stage / "bin/portable.txt")
     sci = Path("runtime/assets/sci/language.txt")
     (stage / sci).parent.mkdir(parents=True)

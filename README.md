@@ -9,7 +9,7 @@
 </p>
 
 > [!NOTE]
-> **Project Status: Early Beta Pre-Release (`v0.1.1-beta`)** — Available as a portable Windows package and source code while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
+> **Project Status: Early Beta Pre-Release (`v0.1.2-beta`)** — Available as a portable Windows package and source code while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
 
 A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: Color Splash*** (Wii U), focused on **USA (`CNFE01`)** support (while maintaining **EUR `CNFP01`** address mappings), **True Native High Framerate (30–240+ FPS)**, **Full Save States**, **single-screen controller + hybrid mouse usability**, and major **CPU/Vulkan performance & stutter optimizations**.
 
@@ -99,12 +99,12 @@ A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: C
 
 ## Portable setup for Windows x64
 
-1. Download [Recolored-v0.1.1-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.1-beta/Recolored-v0.1.1-beta-windows-x86_64.zip) and [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.1-beta/SHA256SUMS.txt). Compare the checksum with `Get-FileHash .\Recolored-v0.1.1-beta-windows-x86_64.zip` in PowerShell.
+1. Download [Recolored-v0.1.2-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.2-beta/Recolored-v0.1.2-beta-windows-x86_64.zip) and [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.2-beta/SHA256SUMS.txt). Compare the checksum with `Get-FileHash .\Recolored-v0.1.2-beta-windows-x86_64.zip` in PowerShell.
 2. Extract the entire ZIP to a writable folder. Run **Paper Mario Color Splash Recompiled.exe** and select your own extracted game folder with `code/main.rpx`, `content/` and `meta/`.
 3. Allow about 10 GiB of free space. Setup validates the USA (`CNFE01`) or EUR (`CNFP01`) dump, copies and verifies `code/`, `content/` and `meta/` under `data-pmcs/game/`, downloads LLVM-MinGW (182 MiB) and builds locally. This takes several minutes. A Vulkan-capable GPU and driver are required.
 4. Select **Play**. Once the game starts successfully, you can remove the original extracted folder. Keep **`data-pmcs/game/`**. To move the installation, take the entire Recolored folder, including `data-pmcs/` with its saves and settings. Hold Shift while opening the launcher to repair the installation.
 
-**Upgrading an existing install** — Extract the updated ZIP into your Recolored folder, keeping `data-pmcs/`. With the original dump still available, open the launcher and select **Make portable** to copy the game without recompiling. If you later switch game folders, the previous local copy is retained in `data-pmcs/game-backup-*/`. Keep your installed folder private because it contains game data.
+**Updating Recolored** — Close the game and extract the new ZIP into an empty folder. Copy your entire `data-pmcs/` folder into it to keep your game, saves and settings. Hold **Shift** while opening the new launcher and choose **Update to this release**. If your game is stored outside Recolored, keep that folder available during setup. Keep the old installation until you confirm your saves load. The installed folder contains your game files and is for personal use.
 
 **Disk space.** After a successful build, setup removes the downloaded LLVM-MinGW compiler and temporary build files. Repair downloads the compiler again if needed. For an older installation, extract the updated ZIP over it and hold **Shift** while launching. Choose **Remove downloaded compiler** to free about 715 MiB without rebuilding. This button appears only for a recognized installer download.
 
@@ -161,7 +161,7 @@ $env:PMCS_HOST_PGO = "use"; python tools/build_pmcs.py
 
 ---
 
-## Known Limitations (`v0.1.1-beta`)
+## Known Limitations (`v0.1.2-beta`)
 
 * **Early-Game Test Coverage:** Thoroughly tested through the opening areas, Port Prisma, `TN_RedArea`, `TN_YellowArea`, `R1_Tutorial`, and early battles. Bosses, Thing cards, late-game Cutouts, and minigames still need broader playtesting across 60–240 FPS.
 * **Full Save States (`CNFE01` USA only):**
@@ -182,6 +182,7 @@ $env:PMCS_HOST_PGO = "use"; python tools/build_pmcs.py
 * [Cambios Detallados Respecto al Original — Español (`docs/es/CHANGES_FROM_UPSTREAM.es.md`)](docs/es/CHANGES_FROM_UPSTREAM.es.md)
 * [Technical Architecture — English (`docs/TECHNICAL_ARCHITECTURE.md`)](docs/TECHNICAL_ARCHITECTURE.md)
 * [Arquitectura Técnica — Español (`docs/es/TECHNICAL_ARCHITECTURE.es.md`)](docs/es/TECHNICAL_ARCHITECTURE.es.md)
+* [Release Notes `v0.1.2-beta` (`docs/RELEASE_NOTES_v0.1.2-beta.md`)](docs/RELEASE_NOTES_v0.1.2-beta.md)
 * [Release Notes `v0.1.1-beta` (`docs/RELEASE_NOTES_v0.1.1-beta.md`)](docs/RELEASE_NOTES_v0.1.1-beta.md)
 * [Release Notes `v0.1.0-beta` (`docs/RELEASE_NOTES_v0.1.0-beta.md`)](docs/RELEASE_NOTES_v0.1.0-beta.md)
 * [Upstream ZeldaWWHDRecomp Changelog (`docs/UPSTREAM_WWHD_CHANGELOG.md`)](docs/UPSTREAM_WWHD_CHANGELOG.md)

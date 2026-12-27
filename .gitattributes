@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Preserve the official embeddable Python archive's mixed line endings.
+/tools/python/LICENSE.txt -text whitespace=cr-at-eol

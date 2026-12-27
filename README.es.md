@@ -9,7 +9,7 @@
 </p>
 
 > [!NOTE]
-> **Estado del proyecto: Pre-release beta temprana (`v0.1.1-beta`)** — Disponible como paquete portátil para Windows y como código fuente mientras continúan las pruebas (el inicio del juego, combates y controles ya funcionan bien, mientras que jefes, cartas Cosa, recortes avanzados y minijuegos aún requieren más pruebas).
+> **Estado del proyecto: Pre-release beta temprana (`v0.1.2-beta`)** — Disponible como paquete portátil para Windows y como código fuente mientras continúan las pruebas (el inicio del juego, combates y controles ya funcionan bien, mientras que jefes, cartas Cosa, recortes avanzados y minijuegos aún requieren más pruebas).
 
 Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de ***Paper Mario: Color Splash*** (Wii U), enfocado en soporte completo para la versión **USA (`CNFE01`)** (conservando los mapeos de **EUR `CNFP01`**), **FPS nativos reales desbloqueados (30–240+ FPS)**, **Full Save States**, **controles cómodos en una sola pantalla con mouse híbrido** y grandes **optimizaciones de CPU, Vulkan y stuttering**.
 
@@ -98,12 +98,12 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
 
 ## Instalación portátil para Windows x64
 
-1. Descarga [Recolored-v0.1.1-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.1-beta/Recolored-v0.1.1-beta-windows-x86_64.zip) y [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.1-beta/SHA256SUMS.txt). Compara la suma con el resultado de `Get-FileHash .\Recolored-v0.1.1-beta-windows-x86_64.zip` en PowerShell.
+1. Descarga [Recolored-v0.1.2-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.2-beta/Recolored-v0.1.2-beta-windows-x86_64.zip) y [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.2-beta/SHA256SUMS.txt). Compara la suma con el resultado de `Get-FileHash .\Recolored-v0.1.2-beta-windows-x86_64.zip` en PowerShell.
 2. Extrae todo el ZIP en una carpeta con permisos de escritura. Abre **Paper Mario Color Splash Recompiled.exe** y selecciona tu carpeta del juego extraído con `code/main.rpx`, `content/` y `meta/`.
 3. Deja unos 10 GiB libres. El asistente comprueba la versión USA (`CNFE01`) o EUR (`CNFP01`), copia y verifica `code/`, `content/` y `meta/` en `data-pmcs/game/`, descarga LLVM-MinGW (182 MiB) y compila el juego en tu equipo. El proceso tarda varios minutos. Necesitas una GPU y un controlador compatibles con Vulkan.
 4. Pulsa **Play**. Cuando compruebes que el juego arranca, puedes eliminar la carpeta extraída original. Conserva **`data-pmcs/game/`**. Para trasladar la instalación, mueve toda la carpeta de Recolored, incluida `data-pmcs/` con tus partidas y ajustes. Mantén Mayús al abrir el lanzador para reparar la instalación.
 
-**Si ya lo tenías instalado**, extrae el ZIP actualizado en la carpeta de Recolored sin borrar `data-pmcs/`. Con la copia original aún disponible, abre el lanzador y pulsa **Make portable** para copiar el juego sin recompilarlo. Si después eliges otra carpeta del juego, se conserva la copia local anterior en `data-pmcs/game-backup-*/`. La instalación contiene datos del juego y es de uso personal.
+**Cómo actualizar Recolored** — Cierra el juego y extrae el ZIP nuevo en una carpeta vacía. Copia en ella toda tu carpeta `data-pmcs/` para conservar el juego, las partidas y los ajustes. Mantén pulsada **Mayús** al abrir el nuevo lanzador y elige **Update to this release**. Si el juego está fuera de Recolored, mantén esa carpeta disponible durante la instalación. Conserva la instalación anterior hasta comprobar que puedes cargar tu partida. La carpeta instalada contiene archivos del juego y es de uso personal.
 
 **Espacio en disco.** Tras compilar e instalar correctamente, el asistente elimina LLVM-MinGW y los archivos temporales. Si reparas el juego, volverá a descargar el compilador cuando haga falta. Para liberar unos 715 MiB en una instalación anterior sin recompilar, extrae el ZIP actualizado sobre ella y mantén **Mayús** al abrir el lanzador. Pulsa **Remove downloaded compiler**. El botón solo aparece si el asistente reconoce su propia descarga.
 
@@ -140,7 +140,7 @@ Para ejecutarlo, abre **`Paper Mario Color Splash Recompiled.exe`** o directamen
 
 ---
 
-## Limitaciones conocidas (`v0.1.1-beta`)
+## Limitaciones conocidas (`v0.1.2-beta`)
 
 * **Cobertura de pruebas:** Probado principalmente al inicio del juego (`TN_PortArea`, `TN_RedArea`, `TN_YellowArea`, `R1_Tutorial` y primeros combates). Faltan pruebas extensas en jefes, Cosas, recortes avanzados y minijuegos a 60–240 FPS.
 * **Full Save States (solo `CNFE01` USA):**
@@ -160,6 +160,7 @@ Para ejecutarlo, abre **`Paper Mario Color Splash Recompiled.exe`** o directamen
 * [Detailed Changes From Upstream — English (`docs/CHANGES_FROM_UPSTREAM.md`)](docs/CHANGES_FROM_UPSTREAM.md)
 * [Arquitectura técnica — Español (`docs/es/TECHNICAL_ARCHITECTURE.es.md`)](docs/es/TECHNICAL_ARCHITECTURE.es.md)
 * [Technical Architecture — English (`docs/TECHNICAL_ARCHITECTURE.md`)](docs/TECHNICAL_ARCHITECTURE.md)
+* [Notas de lanzamiento `v0.1.2-beta` (`docs/RELEASE_NOTES_v0.1.2-beta.md`)](docs/RELEASE_NOTES_v0.1.2-beta.md)
 * [Notas de lanzamiento `v0.1.1-beta` (`docs/RELEASE_NOTES_v0.1.1-beta.md`)](docs/RELEASE_NOTES_v0.1.1-beta.md)
 * [Notas de lanzamiento `v0.1.0-beta` (`docs/RELEASE_NOTES_v0.1.0-beta.md`)](docs/RELEASE_NOTES_v0.1.0-beta.md)
 * [Changelog original de ZeldaWWHDRecomp (`docs/UPSTREAM_WWHD_CHANGELOG.md`)](docs/UPSTREAM_WWHD_CHANGELOG.md)

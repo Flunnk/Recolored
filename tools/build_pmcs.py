@@ -1391,6 +1391,10 @@ _pgo_raw_dir = _pgo_dir / "raw"
 _pgo_data = Path(os.environ.get("PMCS_HOST_PGO_DATA", str(_pgo_dir / "merged.profdata"))).resolve()
 _pgo_data_sig = ""
 flags = ["-std=c++20","-DNDEBUG","-DPMCS_CNFP01","-DIMGUI_DISABLE_OBSOLETE_FUNCTIONS","-DIMGUI_DISABLE_DEMO_WINDOWS",_host_opt,"-w","-I"+str(headers),"-I"+imgui,"-I"+imgui+"/backends"]
+# LLVM-MinGW otherwise embeds the compilation time in each COFF header.
+# Identical host objects must compare byte-for-byte across regional builds.
+coff_flags = ["-mno-incremental-linker-compatible"] if release_host else []
+flags.extend(coff_flags)
 if _host_march:
     flags.append(_host_march)
 if os.getenv("PMCS_NO_DEBUG") != "1":
@@ -1514,17 +1518,16 @@ link[link.index("sdk/obj/generated_wwhd.rc.res")] = resource("console")
 guards = build/"legacy.c"
 guards.write_text('#include "ppc.h"\n' + "".join(
     f"void {name}(Cpu*c){{ppc_unimplemented(c,0x{addr},0);}}\n" for name,addr in _sdk_legacy_syms))
-run(cc,"-Isdk/include","-c",guards,"-o",build/"legacy.o")
-# SDK objects include the upstream editor, randomizer and gameplay mods.
-# Link these as a library so only dependencies of the PMCS host are pulled in.
-optional = [a for a in link if a.endswith(".cpp.obj") and
-            a.startswith(("sdk/obj/runtime_src_mods_", "sdk/obj/runtime_src_editor_",
-                          "sdk/obj/runtime_src_overlay_editor_", "sdk/obj/runtime_src_overlay_randomizer_"))]
-if optional:
-    archive = build / "sdk_support.a"
-    archive.unlink(missing_ok=True)
-    run("llvm-ar","rcs",archive,*(support.get(a,a) for a in optional))
-    link = [a for a in link if a not in optional] + [archive.as_posix()]
+run(cc,*coff_flags,"-Isdk/include","-c",guards,"-o",build/"legacy.o")
+# Keep the original member order, including the seven modules built from
+# source. Their old SDK binaries are not needed as placeholders.
+members = {a: a for a in link if a.startswith(("sdk/obj/runtime_src_mods_",
+                                               "sdk/obj/runtime_src_editor_")) and a.endswith(".cpp.obj")}
+members.update(support)
+archive = build / "sdk_support.a"
+archive.unlink(missing_ok=True)
+run("llvm-ar","rcsD",archive,*(members[key] for key in sorted(members)))
+link = [a for a in link if a not in members] + [archive.as_posix()]
 host_pos = link.index("{gamecode}") + 1
 link[host_pos:host_pos] = (
     objects[len(replacements):len(runtime)] + [(build/"legacy.o").as_posix()])
@@ -1545,7 +1548,7 @@ if release_host:
     info = build / "build_info.cpp"
     run("cmake", "-DSRC=" + Path.cwd().as_posix(), "-DOUT=" + info.resolve().as_posix(),
         "-DVERSION=" + sdk["version"], "-P", "cmake/BuildInfo.cmake")
-    run(cxx, "-Iruntime/src", "-c", info, "-o", build / "build_info.o")
+    run(cxx, *coff_flags, "-Iruntime/src", "-c", info, "-o", build / "build_info.o")
     link[link.index("sdk/obj/generated_build_info.cpp.obj")] = (build / "build_info.o").as_posix()
     (build / "host.json").write_text(json.dumps(dict(
         link=link, legacy_symbols=_sdk_legacy_syms,

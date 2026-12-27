@@ -9,7 +9,7 @@ import time
 import unittest
 from zipfile import ZipFile
 
-from package_release import LAUNCHER, OUTPUT, REGIONS, VERSION, host_input, sha256
+from package_release import LAUNCHER, OUTPUT, REGIONS, ROOT, VERSION, host_input, sha256
 
 ARCHIVE = OUTPUT / f"Recolored-{VERSION}-windows-x86_64.zip"
 
@@ -37,12 +37,56 @@ class PortableTests(unittest.TestCase):
             sdk = json.loads(z.read("sdk/manifest.json"))
             self.assertEqual(sdk["version"], VERSION)
             self.assertEqual(set(sdk["regions"]), set(REGIONS))
+            shared = "sdk/host/shared/sdk_support.a"
+            self.assertEqual({n for n in names if n.endswith("/sdk_support.a")}, {shared})
+            self.assertEqual({n for n in names if Path(n).name == "SDL3.dll"}, {"SDL3.dll"})
+            self.assertIn("sdk/runtime/libusb-1.0.dll", names)
             for args in sdk["regions"].values():
+                self.assertEqual(args.count(shared), 1)
                 self.assertEqual(args.count("{gamecode}"), 1)
                 self.assertEqual(args.count("{out}"), 1)
                 for path in args:
                     if not path.startswith(("-", "{")):
                         self.assertIn(path, names)
+
+    @unittest.skipUnless(os.name == "nt", "Windows host link")
+    def test_regional_links(self):
+        """Link each packaged host against empty tables, without a game or installer cache."""
+        with tempfile.TemporaryDirectory(prefix="Recolored link ") as tmp:
+            root = Path(tmp)
+            with ZipFile(ARCHIVE) as z:
+                z.extractall(root)
+            sdk = json.loads((root / "sdk/manifest.json").read_text())
+            tools = ROOT / "data/toolchain" / (sdk["toolchain"] + "-ucrt-x86_64") / "bin"
+            cxx = tools / "x86_64-w64-mingw32-clang++.exe"
+            if not cxx.is_file():
+                self.skipTest("local LLVM-MinGW toolchain unavailable")
+            # Only these four direct guest calls are outside the runtime's
+            # fallback stubs. They must never execute in --build-identity.
+            calls = {
+                "CNFE01": ("0226DBCC", "0225A598", "02261BF4", "02413868"),
+                "CNFP01": ("0226DC58", "0225A624", "02261C80", "02413944"),
+            }
+            tables = (
+                '#include "recomp_table.h"\n'
+                'const RecompEntry g_recomp_funcs[] = {{0}};\n'
+                'const RecompImport g_recomp_imports[] = {{0}};\n'
+                'const unsigned g_recomp_func_count = 0, g_recomp_import_count = 0;\n'
+                'const uint32_t g_recomp_entry_point = 0;\n')
+            shutil.copyfile(root / "sdk/runtime/libusb-1.0.dll", root / "libusb-1.0.dll")
+            for region, args in sdk["regions"].items():
+                with self.subTest(region=region):
+                    (root / "stub.c").write_text(tables + "".join(
+                        f"void f_{addr}(Cpu *c) {{ __builtin_trap(); }}\n" for addr in calls[region]))
+                    subprocess.run([tools / "x86_64-w64-mingw32-clang.exe", "-Isdk/include",
+                                    "-c", "stub.c", "-o", "stub.o"], cwd=root, check=True)
+                    args[args.index("{gamecode}")] = "stub.o"
+                    args[args.index("{out}")] = region + ".exe"
+                    (root / "link.rsp").write_text("\n".join(f'"{arg}"' for arg in args))
+                    subprocess.run([cxx, "@link.rsp"], cwd=root, check=True)
+                    info = subprocess.check_output([root / (region + ".exe"), "--build-identity"],
+                                                   cwd=root, timeout=30)
+                    self.assertEqual(json.loads(info)["version"], VERSION)
 
     @unittest.skipUnless(os.name == "nt", "Windows launcher")
     def test_setup(self):
