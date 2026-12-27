@@ -11,7 +11,8 @@ import test_actor_model as static_fixture
 
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('tide_sprite',ROOT/'examples/guest-mods/sdk-v3-windfall/assets/make_tide_sprite.py')
-asset=importlib.util.module_from_spec(spec);spec.loader.exec_module(asset)
+if pathlib.Path(spec.origin).is_file():
+    asset=importlib.util.module_from_spec(spec);spec.loader.exec_module(asset)
 
 
 def template():
@@ -31,6 +32,21 @@ def template():
     return bytes(f.b)
 
 
+class FormatTests(unittest.TestCase):
+    def test_patricia_native_lookup(self):
+        f=skin.base.Bfres(template());names=['head','body','root','a','aa','ab','Z','z','bone_31'];at=skin.append_dictionary(f,[(n,0x200+i) for i,n in enumerate(names)])
+        def lookup(key):
+            prev,cur=0,f.u16(at+12)
+            def ref(i):return f.u32(at+8+16*i)
+            while ref(prev)>ref(cur):
+                prev=cur;bit=ref(cur);body=key.encode();side=((body[bit//8]>>(bit%8))&1) if bit//8<len(body) else 0;cur=f.u16(at+8+16*cur+4+side*2)
+            p=at+8+16*cur
+            return f.rel(p+12) if f.cstr(f.rel(p+8))==key else None
+        for i,name in enumerate(names):self.assertEqual(lookup(name),0x200+i)
+        self.assertIsNone(lookup('missing'))
+
+
+@unittest.skipUnless(pathlib.Path(spec.origin).is_file(), "requires the Wind Waker HD mod examples")
 class SkinTests(unittest.TestCase):
     def test_code_dependencies_change_provenance_without_asset_changes(self):
         from unittest.mock import patch
@@ -188,17 +204,5 @@ class SkinTests(unittest.TestCase):
             for r in range(4):
                 for c in range(4):self.assertAlmostEqual(identity[r][c],float(r==c),places=4)
             self.assertEqual(f.u32(bones+i*64+16),0x1001) # no stale identity optimization bits
-
-    def test_patricia_native_lookup(self):
-        f=skin.base.Bfres(template());names=['head','body','root','a','aa','ab','Z','z','bone_31'];at=skin.append_dictionary(f,[(n,0x200+i) for i,n in enumerate(names)])
-        def lookup(key):
-            prev,cur=0,f.u16(at+12)
-            def ref(i):return f.u32(at+8+16*i)
-            while ref(prev)>ref(cur):
-                prev=cur;bit=ref(cur);body=key.encode();side=((body[bit//8]>>(bit%8))&1) if bit//8<len(body) else 0;cur=f.u16(at+8+16*cur+4+side*2)
-            p=at+8+16*cur
-            return f.rel(p+12) if f.cstr(f.rel(p+8))==key else None
-        for i,name in enumerate(names):self.assertEqual(lookup(name),0x200+i)
-        self.assertIsNone(lookup('missing'))
 
 if __name__=='__main__':unittest.main()

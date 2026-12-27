@@ -6,8 +6,11 @@ import actor_model
 ROOT=Path(__file__).resolve().parents[2]
 ASSETS=ROOT/'examples/guest-mods/world-objects-w0/assets'
 spec=importlib.util.spec_from_file_location('w0_fixtures',ASSETS/'make_fixtures.py')
-fixtures=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(fixtures)
+if ASSETS.is_dir():
+    fixtures=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixtures)
+
+@unittest.skipUnless(ASSETS.is_dir(), "requires the Wind Waker HD mod examples")
 class Fixtures(unittest.TestCase):
     def test_reproducible_and_valid(self):
         for name,triangles in [('platform',24),('buoy',12),('raft',12)]:

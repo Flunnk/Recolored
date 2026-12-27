@@ -38,7 +38,8 @@ def cxx_command(cc):
         stem = name[:-4] if suffix else name
         for c, cpp in (('clang', 'clang++'), ('gcc', 'g++'), ('cc', 'c++')):
             if stem == c or stem.endswith('-' + c):
-                command[i] = str(compiler.with_name(stem[:-len(c)] + cpp + suffix))
+                # Preserve the caller's path separators when selecting the C++ driver.
+                command[i] = value[:-len(name)] + stem[:-len(c)] + cpp + suffix
                 return command
     raise ValueError('Cannot select a C++ compiler from CC; set CXX explicitly')
 
@@ -209,6 +210,7 @@ volatile u32 offsets[] = {WWHD_PLAY_PLAYER_OFFSET, WWHD_PLAY_METRONOME_OFFSET};
         subprocess.run([LLD, "-m", "elf32ppc", "-r", os.path.join(d, "mod.o"), "-o", os.path.join(d, "mod.elf")], check=True)
         return os.path.join(d, "mod.elf")
 
+    @unittest.skipUnless((Path(REPO) / 'examples/guest-mods').is_dir(), "requires the Wind Waker HD mod examples")
     def test_examples_build(self):
         for mod in ("addcalc-replace", "hud-demo", "button-icons", "hud-cost"):
             with tempfile.TemporaryDirectory() as d:

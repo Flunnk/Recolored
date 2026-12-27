@@ -15,7 +15,8 @@ import test_notebook_model as fixture
 
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('carved_post',ROOT/'examples/guest-mods/sdk-v3-windfall/assets/make_carved_post.py')
-asset=importlib.util.module_from_spec(spec); spec.loader.exec_module(asset)
+if pathlib.Path(spec.origin).is_file():
+    asset=importlib.util.module_from_spec(spec); spec.loader.exec_module(asset)
 
 
 def static_template():
@@ -41,6 +42,15 @@ def mutate(data, change):
     return b'glTF'+struct.pack('<II',2,12+len(body))+body
 
 
+class FormatTests(unittest.TestCase):
+    def test_png_bounds_and_crc(self):
+        for w,h in ((513,8),(64,513),(63,8),(64,7)):
+            with self.assertRaises(model.BuildError): model.png(fixture.png(w,h,bytes(w*h*4)))
+        image=bytearray(fixture.png(64,8,bytes(64*8*4))); image[-1]^=1
+        with self.assertRaises(model.BuildError): model.png(image)
+
+
+@unittest.skipUnless(pathlib.Path(spec.origin).is_file(), "requires the Wind Waker HD mod examples")
 class ActorModelTests(unittest.TestCase):
     def parse(self,data):
         with tempfile.TemporaryDirectory() as directory:
@@ -101,12 +111,6 @@ class ActorModelTests(unittest.TestCase):
         self.assertAlmostEqual(geometry[0][0][0],40,places=4)
         for normal in geometry[1]: self.assertAlmostEqual(sum(v*v for v in normal),1)
 
-    def test_png_bounds_and_crc(self):
-        for w,h in ((513,8),(64,513),(63,8),(64,7)):
-            with self.assertRaises(model.BuildError): model.png(fixture.png(w,h,bytes(w*h*4)))
-        image=bytearray(fixture.png(64,8,bytes(64*8*4))); image[-1]^=1
-        with self.assertRaises(model.BuildError): model.png(image)
-
     def test_truncated_and_oversized(self):
         for data in (b'',asset.make()[:-1],asset.make()[:20]):
             with self.assertRaises(model.BuildError): self.parse(data)
@@ -149,6 +153,7 @@ class ActorModelTests(unittest.TestCase):
             other=model.build(str(game),str(glb),'other',out); self.assertNotEqual(one['cache_key'],other['cache_key'])
 
 
+@unittest.skipUnless(pathlib.Path(spec.origin).is_file(), "requires the Wind Waker HD mod examples")
 class CollisionMeshTests(unittest.TestCase):
     @staticmethod
     def original():

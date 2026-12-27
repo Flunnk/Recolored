@@ -301,6 +301,7 @@ class MultiMaterialTests(unittest.TestCase):
             self.parse(glb([{'doubleSided': True}], [(0, 700)]))
         self.assertIn('double-sided faces count twice', str(raised.exception))
 
+    @unittest.skipUnless((ROOT / 'examples/guest-mods').is_dir(), "requires the Wind Waker HD mod examples")
     def test_single_plain_material_keeps_the_original_conversion(self):
         source = ROOT / 'examples/guest-mods/world-objects-w1/assets/island.glb'
         geometry, info, _ = collision_mesh.read_static(source, True)
@@ -400,6 +401,7 @@ class MultiMaterialTests(unittest.TestCase):
         with self.assertRaises(model.BuildError):
             multi_material.build_bfres(fixture.template(), parts, 'plain', **NAMES)  # no material: not a usable template
 
+    @unittest.skipUnless((ROOT / 'examples/guest-mods').is_dir(), "requires the Wind Waker HD mod examples")
     def test_example_island_reproducible(self):
         path = ROOT / 'examples/guest-mods/world-objects-w5/assets/make_fixtures.py'
         spec = importlib.util.spec_from_file_location('multi_island', path)

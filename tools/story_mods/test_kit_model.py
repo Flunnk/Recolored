@@ -252,6 +252,7 @@ class KitModelTest(unittest.TestCase):
         with self.assertRaisesRegex(km.BuildError, 'multiples of 64'):
             km.own_parts(sb.read_glb(bad), kinds)
 
+    @unittest.skipUnless(os.path.isdir(os.path.join(HERE, '..', '..', 'examples', 'guest-mods')), "requires the Wind Waker HD mod examples")
     def test_example_package_has_no_game_data(self):
         """the game-materials example package: no game archive or model in any file, no texture on a game material,
         only the roof's own picture, and the release guard passes on it"""
@@ -282,6 +283,7 @@ class KitModelTest(unittest.TestCase):
         result = subprocess.run([sys.executable, guard, copy], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(os.path.isdir(os.path.join(HERE, '..', '..', 'examples', 'guest-mods')), "requires the Wind Waker HD mod examples")
     def test_example_models_reproducible(self):
         import subprocess
         root = os.path.join(HERE, '..', '..', 'examples', 'guest-mods', 'world-objects-kit', 'assets')
@@ -291,6 +293,7 @@ class KitModelTest(unittest.TestCase):
                 self.assertEqual(a.read(), b.read(), name)
 
     @unittest.skipUnless(os.environ.get('WWHD_GAME_DIR'), 'set WWHD_GAME_DIR to a game folder to build from its files')
+    @unittest.skipUnless(os.path.isdir(os.path.join(HERE, '..', '..', 'examples', 'guest-mods')), "requires the Wind Waker HD mod examples")
     def test_dragon_roost_materials(self):
         """the example's models from Dragon Roost Island's materials: one part of game materials (rock, ash, planks) lit
         with the room's first background light set; the mixed lookout with its own-texture part first (light 0); the

@@ -336,6 +336,7 @@ class SkinnedMultiMaterialTests(unittest.TestCase):
         with self.assertRaises(skin.BuildError):
             skin.validate_parts(bytes(out), 'checked', model)
 
+    @unittest.skipUnless((ROOT / 'examples/guest-mods').is_dir(), "requires the Wind Waker HD mod examples")
     def test_example_reed_walker(self):
         path = ROOT / 'examples/guest-mods/sdk-v3-skinned-materials/assets/make_reed_walker.py'
         spec = importlib.util.spec_from_file_location('reed_walker', path)
@@ -477,6 +478,7 @@ class Cache(unittest.TestCase):
 
 
 class Bones(unittest.TestCase):
+    @unittest.skipUnless((ROOT / 'examples/guest-mods').is_dir(), "requires the Wind Waker HD mod examples")
     def test_limit(self):
         path = ROOT / 'examples/guest-mods/sdk-v3-rich-creature/assets/make_wyrm.py'
         spec = importlib.util.spec_from_file_location('make_wyrm', path); wyrm = importlib.util.module_from_spec(spec); spec.loader.exec_module(wyrm)
@@ -494,6 +496,7 @@ class Bones(unittest.TestCase):
 
 class RichCreature(unittest.TestCase):
     """the moor wyrm of examples/guest-mods/sdk-v3-rich-creature: more clips than a model could have before"""
+    @unittest.skipUnless((ROOT / 'examples/guest-mods').is_dir(), "requires the Wind Waker HD mod examples")
     def test_example_reads(self):
         path = ROOT / 'examples/guest-mods/sdk-v3-rich-creature/assets/wyrm.glb'
         with self.assertRaisesRegex(skin.BuildError, 'exceed 512'): skin.read_glb(str(path))

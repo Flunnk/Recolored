@@ -140,14 +140,8 @@ if(WIN32 AND CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
   endif()
 endif()
 
-# the in-app randomizer's command (tools/rando: TWWHD Randomizer 1.2.0) for setup; release builds turn it on.
-# It is a program of its own: the game and its generated code do not change with it.
-option(WWHD_RANDO "build tools/rando's wwhd-rando (setup's randomizer)" OFF)
-# Windows: VERSIONINFO + application manifest for the shipped programs (wwhd_windows_resources), the randomizer too
+# Windows version information and application manifests.
 include(cmake/WindowsResources.cmake)
-if(WWHD_RANDO)
-  add_subdirectory(tools/rando)
-endif()
 
 add_library(gamecode STATIC ${GEN_SOURCES} ${GEN_DIR}/table.c ${GEN_DIR}/imports.c)
 target_include_directories(gamecode PUBLIC runtime/include ${GEN_DIR})
@@ -276,7 +270,7 @@ endif()
 # against its flags on the player's machine (tools/release/package.py refuses anything else).
 # include_directories() would also add it to the targets created before this line.
 set_property(DIRECTORY APPEND PROPERTY INCLUDE_DIRECTORIES ${CMAKE_BINARY_DIR}/generated)
-# Windows: VERSIONINFO + application manifest (wwhd_windows_resources: included above, before tools/rando); release
+# Windows: VERSIONINFO + application manifest (wwhd_windows_resources); release
 # builds strip the shipped programs' debug information (WWHD_STRIP_RELEASE: -s for GNU-style linkers in Release/MinSizeRel)
 if(WIN32 AND NOT MSVC AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
   set(WWHD_STRIP_RELEASE "$<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-s>")
@@ -551,7 +545,9 @@ add_executable(editor_test runtime/tools/editor_test.cpp runtime/src/editor/comm
                            runtime/src/editor/commands_quest.cpp runtime/src/editor/commands_story.cpp runtime/src/editor/quests.cpp runtime/src/editor/commands_scene.cpp runtime/src/editor/demo_names.cpp runtime/src/editor/commands_route.cpp runtime/src/editor/commands_paths.cpp runtime/src/editor/commands_water.cpp runtime/src/editor/water.cpp runtime/src/editor/scenes.cpp runtime/src/editor/demo_tracks.cpp runtime/src/mods/story_native_scene_coverage.cpp ${WWHD_NPC_CATALOGUE})
 target_include_directories(editor_test PRIVATE runtime/src)
 target_compile_options(editor_test PRIVATE -UNDEBUG)
-add_test(NAME editor COMMAND editor_test "${CMAKE_SOURCE_DIR}/examples/guest-mods")
+if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/examples/guest-mods")
+  add_test(NAME editor COMMAND editor_test "${CMAKE_SOURCE_DIR}/examples/guest-mods")
+endif()
 # The water tool's geometry (runtime/src/editor/water.cpp): polygons, stored-DEFLATE PNG, ponds, rivers, waterfalls,
 # the models as the game's validator takes them, and the same bytes on every platform.
 add_executable(editor_water_test runtime/tools/editor_water_test.cpp runtime/src/editor/water.cpp)
@@ -630,7 +626,9 @@ add_executable(guest_png_test runtime/tools/guest_png_test.cpp runtime/src/mods/
 target_include_directories(guest_png_test PRIVATE runtime/src)
 target_compile_options(guest_png_test PRIVATE -UNDEBUG)
 target_link_libraries(guest_png_test PRIVATE ZLIB::ZLIB)
-add_test(NAME guest_png COMMAND guest_png_test "${CMAKE_SOURCE_DIR}/examples/guest-mods")
+if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/examples/guest-mods")
+  add_test(NAME guest_png COMMAND guest_png_test "${CMAKE_SOURCE_DIR}/examples/guest-mods")
+endif()
 
 # Synthetic integration tests call the real guest filesystem HLE handlers.
 add_executable(mod_content_fs_test runtime/tools/mod_content_fs_test.cpp runtime/src/hle/fs.cpp runtime/src/hle/os_time.cpp runtime/src/mods/save_folder.cpp runtime/src/mods/mod_stages_files.cpp runtime/src/mods/actor_model_cache.cpp runtime/tools/fs_story_stub.cpp runtime/src/mods/story_mail.cpp runtime/src/mods/story_store.cpp runtime/src/mods/long_name.cpp runtime/src/mods/link_appearance.cpp runtime/src/mods/link_appearance_store.cpp runtime/src/mods/content.cpp runtime/src/mods/mod_archive.cpp runtime/src/game_languages.cpp runtime/src/guest_addr_identity.c runtime/src/mods/text_merge.cpp runtime/src/mods/item_icons.cpp runtime/src/mods/lyt_build.cpp runtime/src/mods/guest_png.cpp)
@@ -2403,8 +2401,10 @@ add_executable(light_spot_test runtime/tools/light_spot_test.cpp)
 target_include_directories(light_spot_test PRIVATE runtime/include runtime/src runtime/src/mods)
 target_compile_options(light_spot_test PRIVATE -UNDEBUG)
 add_test(NAME light_spot COMMAND light_spot_test)
-add_test(NAME mod_world_content_startup COMMAND mod_package_test --world-content-startup
-  "${CMAKE_SOURCE_DIR}/examples/guest-mods/sdk-v3-windfall")
+if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/examples/guest-mods")
+  add_test(NAME mod_world_content_startup COMMAND mod_package_test --world-content-startup
+    "${CMAKE_SOURCE_DIR}/examples/guest-mods/sdk-v3-windfall")
+endif()
 
 add_executable(guest_hooks_test runtime/tools/guest_hooks_test.cpp runtime/tools/guest_hooks_body.c runtime/src/mods/mod_hud_font.cpp runtime/src/fixed_seed.cpp runtime/src/mods/guest_png.cpp runtime/src/mods/mod_archive.cpp runtime/src/mods/story_native_event_dispatch.cpp runtime/src/mods/story_native_event_depth.cpp runtime/src/mods/story_native_event_game_thread.cpp runtime/src/mods/story_native_stage_owner_hooks.cpp runtime/src/mods/story_native_setinfo_diagnostic.cpp runtime/src/mods/story_native_setinfo_observation.cpp runtime/src/mods/story_native_setinfo_candidate.cpp runtime/src/mods/story_native_sarc_extent.cpp runtime/src/mods/story_native_bfres_extent.cpp runtime/src/guest_addr_identity.c)
 # The entry musttail regression must reach the optimized backend even in Debug builds.
@@ -2833,7 +2833,7 @@ target_compile_options(guest_hud_renderer_test PRIVATE -UNDEBUG)
 target_link_libraries(guest_hud_renderer_test PRIVATE imgui Threads::Threads)
 add_test(NAME guest_hud_renderer COMMAND guest_hud_renderer_test)
 
-if(Python3_Interpreter_FOUND)
+if(Python3_Interpreter_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/examples/guest-mods/generate_art.py")
   add_test(NAME guest_original_art COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/examples/guest-mods/generate_art.py" --check)
 endif()
 
@@ -4664,10 +4664,14 @@ add_test(NAME story_world_collision_proof_mesh COMMAND story_world_collision_pro
 add_executable(story_world_collision_proof_runtime_test runtime/tools/story_world_collision_proof_runtime_test.cpp runtime/src/guest_addr_identity.c)
 target_include_directories(story_world_collision_proof_runtime_test PRIVATE runtime/src runtime/include)
 target_compile_options(story_world_collision_proof_runtime_test PRIVATE -UNDEBUG)
-add_test(NAME story_world_collision_proof_runtime COMMAND story_world_collision_proof_runtime_test ${CMAKE_SOURCE_DIR}/examples/guest-mods/world-objects-w0/manifest.json)
+if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/examples/guest-mods")
+  add_test(NAME story_world_collision_proof_runtime COMMAND story_world_collision_proof_runtime_test ${CMAKE_SOURCE_DIR}/examples/guest-mods/world-objects-w0/manifest.json)
+endif()
 
 if(Python3_Interpreter_FOUND)
-  add_test(NAME story_world_objects_w0_assets COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/story_mods/test_world_objects_w0.py)
+  if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/examples/guest-mods")
+    add_test(NAME story_world_objects_w0_assets COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/story_mods/test_world_objects_w0.py)
+  endif()
   add_test(NAME story_game_objects_tool COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/story_mods/test_game_objects.py)
   add_test(NAME story_game_pieces_tool COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/story_mods/test_game_piece_model.py)
   add_test(NAME story_export_glb_tool COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/story_mods/test_export_glb.py)
