@@ -891,22 +891,38 @@ struct GuestClocks {
     ClockMap<pmcs::RepeatSamples> repeats;
     ClockMap<pmcs::IntegerTimer> countdowns, counters;
     ClockMap<pmcs::TickBudget> steps, loops, blinks;
+    ClockMap<pmcs::FractionalMoveTimer> updateMoves;
 };
 thread_local GuestClocks clocks;
 
-template<class T>
-TimedClock<T>& clock_entry_at(ClockMap<T>& map, unsigned key) {
+void sync_clocks_epoch() {
     const unsigned epoch = pmcs::state::generation.load();
     if (clocks.epoch != epoch) {
         clocks = {};
         clocks.epoch = epoch;
     }
+}
+
+template<class T>
+TimedClock<T>& clock_entry_at(ClockMap<T>& map, unsigned key) {
+    sync_clocks_epoch();
     const auto now = pmcs::monotonic_ms();
     if (map.size() > 512) {
         std::erase_if(map, [now](const auto& item) { return now - item.second.lastMs > 5000; });
     }
     auto& entry = map[key];
     if (now - entry.lastMs > 300) entry = {};
+    entry.lastMs = now;
+    return entry;
+}
+
+TimedClock<pmcs::FractionalMoveTimer>& update_move_entry_at(unsigned key) {
+    sync_clocks_epoch();
+    const auto now = pmcs::monotonic_ms();
+    if (clocks.updateMoves.size() > 128) {
+        std::erase_if(clocks.updateMoves, [now](const auto& item) { return now - item.second.lastMs > 60000; });
+    }
+    auto& entry = clocks.updateMoves[key];
     entry.lastMs = now;
     return entry;
 }
@@ -1042,4 +1058,39 @@ extern "C" float pmcs_battle_menu_anim_speed(int inBattleMenu, unsigned animArr,
     const bool hasClock = anim && ld32(anim + 0x70u) != 0u;
     const float mult = hasClock ? pmcs::battle_menu_scale() : pmcs_battle_menu_delta30();
     return baseSpeed * mult;
+}
+
+// fld::player::UpdateMove(int frame) pacing at 30 Hz (f_0257EA7C USA / f_0257EB58 EUR).
+// Keeps exact distance and wall-clock duration across all native framerates.
+extern "C" void pmcs_update_move_init(unsigned ctx, int frames) {
+    sync_clocks_epoch();
+    if (!pmcs::native_mode()) {
+        clocks.updateMoves.erase(ctx);
+        return;
+    }
+    auto& entry = update_move_entry_at(ctx);
+    entry.clock.reset(frames);
+}
+
+extern "C" float pmcs_update_move_scale(unsigned ctx) {
+    sync_clocks_epoch();
+    if (!pmcs::native_mode()) return 1.0f;
+    auto it = clocks.updateMoves.find(ctx);
+    if (it != clocks.updateMoves.end()) {
+        it->second.lastMs = pmcs::monotonic_ms();
+        return it->second.clock.begin_step(pmcs_delta30());
+    }
+    return pmcs_delta30();
+}
+
+extern "C" uint32_t pmcs_update_move_finish(unsigned ctx, int cur) {
+    sync_clocks_epoch();
+    if (!pmcs::native_mode()) {
+        clocks.updateMoves.erase(ctx);
+        return uint32_t(cur - 1);
+    }
+    auto& entry = update_move_entry_at(ctx);
+    const uint32_t next = entry.clock.finish_step(cur, pmcs_delta30());
+    if (next == 0u) clocks.updateMoves.erase(ctx);
+    return next;
 }

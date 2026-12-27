@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -67,6 +68,47 @@ struct IntegerTimer {
         running = true;
         expected = current + direction * ticks.advance(delta);
         return expected;
+    }
+};
+
+// Smooth fractional pacing for unscaled 30 Hz fixed-stride/fixed-frame moves
+// such as fld::player::UpdateMove(int frame). Guarantees exact total distance
+// (frames * speed) and 30 Hz wall-clock duration at any framerate.
+struct FractionalMoveTimer {
+    double remaining{};
+    double pendingStep{};
+    bool hasStep{};
+    bool active{};
+
+    void reset(int frames30) {
+        remaining = frames30 > 0 ? double(frames30) : 1.0;
+        pendingStep = 0.0;
+        hasStep = false;
+        active = true;
+    }
+
+    float begin_step(float delta30) {
+        const double dt = delta30 > 0.0f ? double(delta30) : 0.0;
+        if (!active) return float(dt);
+        double take = std::min(remaining, dt);
+        if (remaining - take <= 1e-4) take = remaining;
+        pendingStep = take;
+        hasStep = true;
+        return float(take);
+    }
+
+    uint32_t finish_step(int currentSlot, float delta30) {
+        if (!active) reset(currentSlot);
+        if (!hasStep) (void)begin_step(delta30);
+        remaining -= pendingStep;
+        pendingStep = 0.0;
+        hasStep = false;
+        if (remaining <= 1e-4) {
+            remaining = 0.0;
+            active = false;
+            return 0u;
+        }
+        return uint32_t(std::max(1, int(std::ceil(remaining - 1e-4))));
     }
 };
 }

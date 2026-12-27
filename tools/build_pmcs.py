@@ -1142,6 +1142,55 @@ def patch_guest():
         "battle_talk_tick",
     )
 
+    # 18. fld::player::UpdateMove(int frame) (EUR 0x0257EB58 / USA 0x0257EA7C, code_047.c):
+    #     Scale the unscaled 30 Hz stride and countdown so zone-entry/stair walks keep
+    #     authentic 30 FPS speed and exact total distance at 60/90/120+ FPS.
+    replace_exact(
+        f"st32(c->r[3] + 0x00000000u, c->r[31]); /* {H(0x0257EBC0)}: 93E30000 */",
+        f"{{ extern void pmcs_update_move_init(unsigned, int); pmcs_update_move_init(c->r[29], (int32_t)c->r[31]); }} st32(c->r[3] + 0x00000000u, c->r[31]); /* {H(0x0257EBC0)}: update move init */",
+        "update_move_init",
+    )
+    replace_exact(
+        f"c->f[1].ps0 = c->f[30].ps0; /* {H(0x0257EC14)}: FC20F090 */",
+        f"{{ extern float pmcs_update_move_scale(unsigned); double v = to_single(c->f[30].ps0 * (double)pmcs_update_move_scale(c->r[29])); c->f[1].ps0 = v; c->f[1].ps1 = v; }} /* {H(0x0257EC14)}: update move stride 30hz */",
+        "update_move_stride",
+    )
+    replace_exact(
+        f"c->r[31] = c->r[3] + 0xFFFFFFFFu; /* {H(0x0257EC48)}: 3BE3FFFF */",
+        f"{{ extern uint32_t pmcs_update_move_finish(unsigned, int); c->r[31] = pmcs_update_move_finish(c->r[29], (int32_t)c->r[3]); }} /* {H(0x0257EC48)}: update move timer 30hz */",
+        "update_move_timer",
+    )
+
+    # 19. World Map node-arrival input cooldown timer (EUR 0x02672C24 / USA 0x02672B48, code_055.c):
+    #     Arriving at a level disables world-map input (f_02671F98(player, 0)) and sets int16
+    #     timer +0x96 = 0, then increments it each frame via (int16_t)(float(timer) + delta60)
+    #     until >= 5.0f. Above 60 FPS (delta60 < 1.0f), fctiwz truncates 0 + delta60 back to 0
+    #     every frame, locking world-map controls until a frame hitch or touch reset.
+    replace_exact(
+        f"{{ double v = to_single(c->f[13].ps0 + c->f[31].ps0); c->f[9].ps0 = v; c->f[9].ps1 = v; }} /* {H(0x02672D54)}: ED2DF82A */",
+        f"{{ extern float pmcs_frac_add_i(unsigned, float, float); "
+        f"double v = (double)pmcs_frac_add_i(c->r[30] ^ 0x672C24u, (float)c->f[13].ps0, (float)c->f[31].ps0); "
+        f"c->f[9].ps0 = v; c->f[9].ps1 = v; }} /* {H(0x02672D54)}: wmap arrival timer 60hz */",
+        "wmap_arrival_timer",
+    )
+
+    # 20. Overworld dropped-item despawn lifetime & blink timer (EUR 0x022C1F88 / USA 0x022C1EFC, code_023.c):
+    #     Dropped cards, coins, hearts, and paint blobs (item+0xA50 == 1) count 340 solid + 150 blink
+    #     frames (16.33 s at 30 Hz) and a 2-frame blink cycle using unscaled +1/frame increments.
+    #     Pace both counters at 30 Hz so dropped loot keeps its authentic 30 FPS duration and blink rate.
+    replace_exact(
+        f"c->r[11] = c->r[11] + 0x00000001u; /* {H(0x022C1FD8)}: 396B0001 */",
+        f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); "
+        f"c->r[11] = pmcs_countup_30hz(c->r[31] ^ 0x2C1F4Cu, c->r[11]); }} /* {H(0x022C1FD8)}: item despawn lifetime 30hz */",
+        "item_despawn_lifetime_30hz",
+    )
+    replace_exact(
+        f"c->r[10] = c->r[10] + 0x00000001u; /* {H(0x022C2080)}: 394A0001 */",
+        f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); "
+        f"c->r[10] = pmcs_countup_30hz(c->r[31] ^ 0x2C1FF4u, c->r[10]); }} /* {H(0x022C2080)}: item despawn blink 30hz */",
+        "item_despawn_blink_30hz",
+    )
+
     touched.extend(patch_things())
     touched.extend(patch_events())
     return tuple(flush_gen(touched))
@@ -1193,14 +1242,18 @@ _PATCHED_EUR_SITES = [
     # Other high-FPS timers & physics
     0x02171864, 0x021BDC24, 0x0225FBF0, 0x022A7E60, 0x0231C7D0,
     0x02504744, 0x0259E970,
-    # Overworld/post-battle item reveal delay, post-spawn timer, and scatter damping (code_023.c)
-    0x022C46CC, 0x022C42BC, 0x022C45A4,
+    # Overworld/post-battle item reveal delay, post-spawn timer, scatter damping, and despawn/blink timers (code_023.c)
+    0x022C46CC, 0x022C42BC, 0x022C45A4, 0x022C1FD8, 0x022C2080,
     # Hammer / Max Paint Capacity level-up & PMeterLayout HUD (code_012.c, EUR == USA)
     0x0217D454, 0x0217D9A8, 0x0217EA24, 0x0217F0C0,
     # Battle card menu .bflyt layout animation playback speed QoL (code_053.c)
     0x02630ADC, 0x02632100,
     # NPC RunAway / RunAwayLoop 30 Hz direction-reroll countdown (code_044.c)
     0x02521AB0, 0x02521C8C,
+    # fld::player::UpdateMove(int frame) zone-entry/stair walk (code_047.c)
+    0x0257EB58,
+    # World Map node-arrival input cooldown timer (code_055.c)
+    0x02672D54,
 ]
 
 host_only = "--host-only" in sys.argv
