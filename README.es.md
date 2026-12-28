@@ -9,7 +9,7 @@
 </p>
 
 > [!NOTE]
-> **Estado del proyecto: Pre-release beta temprana (`v0.1.3-beta`)** — Disponible como paquete portátil para Windows y como código fuente mientras continúan las pruebas (el inicio del juego, combates y controles ya funcionan bien, mientras que jefes, cartas Cosa, recortes avanzados y minijuegos aún requieren más pruebas).
+> **Estado del proyecto: Lanzamiento beta (`v0.2.0-beta`)** — Disponible como paquete portátil para Windows y como código fuente mientras continúan las pruebas (el inicio del juego, combates y controles ya funcionan bien, mientras que jefes, cartas Cosa, recortes avanzados y minijuegos aún requieren más pruebas).
 
 Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de ***Paper Mario: Color Splash*** (Wii U), enfocado en soporte completo para la versión **USA (`CNFE01`)** (conservando los mapeos de **EUR `CNFP01`**), **FPS nativos reales desbloqueados (30–240+ FPS)**, **Full Save States**, **controles cómodos en una sola pantalla con mouse híbrido** y grandes **optimizaciones de CPU, Vulkan y stuttering**.
 
@@ -44,6 +44,12 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
   * **Acompañantes (Sprints 2.6 y 2.7):** Solucionado el atasco de Peach y Toad en las escaleras de Puerto Prisma (`pmcs_party_step_assist`) y el bloqueo de Toad al primer paso hacia la izquierda en el muelle (`pmcs_party_contact`).
 * **QoL opcional — `Fast battle card menu (QoL)`** (`F1 → Graphics`, activo por defecto en todos los FPS, incluido 30 FPS): acelera paneles y bandejas del menú de cartas ~2.5× manteniendo el desplazamiento, la colocación y los comandos de acción a velocidad original (1.0×).
 
+#### Menú F1 y opciones de cartas (versión de desarrollo)
+
+* **Restart Game** pide confirmación antes de reiniciar con el mismo perfil. Guarda antes de reiniciar para conservar tu progreso. El atajo **+** comprueba si hay diálogos o si una escena controla a Mario antes de abrir el menú.
+* **F1 → QoL** incluye cinco opciones independientes, desactivadas por defecto. **First strike wins** permite ganar combates normales con el primer golpe y descarta la recompensa anterior. **Replicas count as real** permite usar réplicas como originales en combate y en recortes. **Full card shop** muestra el catálogo final a precios normales al volver a entrar. **Allow duplicate Things** permite conseguir varias copias de una Cosa. **Real Things in Battle Spin** entrega originales sin pintar fuera del tutorial y respeta la opción de duplicados.
+* Cambios adaptados de [Paint Splash v0.7.2](https://github.com/SomeComputerGuy/paintsplash/releases/tag/v0.7.2) y [Project Lumen Etherion v1.5.0](https://github.com/Kaito-Shirakumo/Project-Lumen-Etherion/releases/tag/v1.5.0). Queda por verificar en partida la sincronización de los bloques ?, el Templo Kiwano y Draggadon.
+
 ### 3. Full Save States 2.3.1 (Formato `v2.2`, USA `CNFE01`)
 * Implementación dedicada para PMCS ([`runtime/src/pmcs_savestate.cpp`](runtime/src/pmcs_savestate.cpp)) que reemplaza la ruta rota de WWHD:
   * **5 ranuras completas**, **persistencia entre reinicios** y **carga desde la pantalla de título (`F6` / `F2–F5`)** con enrutado dinámico al mapa, entrada `link` y estado guardados.
@@ -60,7 +66,11 @@ Port nativo para **Windows x64 + Vulkan** mediante recompilación estática de *
 
 ### 5. Optimizaciones de CPU, Vulkan y Stuttering
 
-Recolored incorpora la corrección de la neblina blanca por encima de 1× de [Project Lumen Etherion v1.1.0](https://github.com/Kaito-Shirakumo/Project-Lumen-Etherion/releases/tag/v1.1.0). Los shaders de posprocesado ajustan las dimensiones y los desplazamientos según la escala de cada textura.
+**F1 → Graphics → HD interface** mejora las fuentes, los contadores, los botones, los globos de diálogo y los iconos seleccionados. Está activa por defecto y se puede cambiar durante la partida. El juego prepara las texturas a 2× en segundo plano con el método de [Paint Splash](https://github.com/SomeComputerGuy/paintsplash/tree/v0.7.1-rc1) y usa las originales mientras tanto. El ajuste es independiente de la resolución interna. Para desactivarlo durante una sesión, usa `PMCS_HD_UI=0`.
+
+**F1 → Graphics → Shadow resolution** permite elegir la resolución de los mapas de sombras independientemente de la resolución interna y dinámica. El valor predeterminado es **1× (1024×1024)**. También puedes elegir 1.5×, 2× o 3×. El cambio se aplica durante la partida y se guarda para el siguiente inicio.
+
+Recolored incorpora la corrección de la neblina blanca por encima de 1× de [Project Lumen Etherion v1.1.0](https://github.com/Kaito-Shirakumo/Project-Lumen-Etherion/releases/tag/v1.1.0). Los shaders de posprocesado ajustan las dimensiones y los desplazamientos según la escala de cada textura. Además, Recolored convierte el recuento de muestras visibles de Vulkan a la resolución original para que el resplandor del sol mantenga su intensidad al cambiar de escala.
 
 En **F1 → Graphics → GPU (Vulkan) → Vulkan compatibility** puedes elegir un perfil. Reinicia el juego para aplicarlo.
 
@@ -109,8 +119,8 @@ Si el controlador falla antes de abrir F1, escribe `pmcsVulkanCompatibility=safe
 
 ## Instalación portátil para Windows x64
 
-1. Descarga [Recolored-v0.1.3-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.1.3-beta/Recolored-v0.1.3-beta-windows-x86_64.zip) y [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.1.3-beta/SHA256SUMS.txt). Compara la suma con el resultado de `Get-FileHash .\Recolored-v0.1.3-beta-windows-x86_64.zip` en PowerShell.
-2. Extrae todo el ZIP en una carpeta con permisos de escritura. Abre **Paper Mario Color Splash Recompiled.exe** y selecciona tu carpeta del juego extraído con `code/main.rpx`, `content/` y `meta/`.
+1. Descarga [Recolored-v0.2.0-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.2.0-beta/Recolored-v0.2.0-beta-windows-x86_64.zip) y [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.2.0-beta/SHA256SUMS.txt). Compara la suma con el resultado de `Get-FileHash .\Recolored-v0.2.0-beta-windows-x86_64.zip` en PowerShell.
+2. Extrae todo el ZIP en una carpeta con permisos de escritura. Abre **Paper Mario Color Splash Recompiled.exe** y selecciona tu carpeta del juego extraído (con `code/main.rpx`, `content/` y `meta/`) o directamente un archivo `.wua` de Cemu.
 3. Deja unos 10 GiB libres. El asistente comprueba la versión USA (`CNFE01`) o EUR (`CNFP01`), copia y verifica `code/`, `content/` y `meta/` en `data-pmcs/game/`, descarga LLVM-MinGW (182 MiB) y compila el juego en tu equipo. El proceso tarda varios minutos. Necesitas una GPU y un controlador compatibles con Vulkan.
 4. Pulsa **Play**. Cuando compruebes que el juego arranca, puedes eliminar la carpeta extraída original. Conserva **`data-pmcs/game/`**. Para trasladar la instalación, mueve toda la carpeta de Recolored, incluida `data-pmcs/` con tus partidas y ajustes. Mantén Mayús al abrir el lanzador para reparar la instalación.
 
@@ -151,7 +161,7 @@ Para ejecutarlo, abre **`Paper Mario Color Splash Recompiled.exe`** o directamen
 
 ---
 
-## Limitaciones conocidas (`v0.1.3-beta`)
+## Limitaciones conocidas (`v0.2.0-beta`)
 
 * **Cobertura de pruebas:** Probado principalmente al inicio del juego (`TN_PortArea`, `TN_RedArea`, `TN_YellowArea`, `R1_Tutorial` y primeros combates). Faltan pruebas extensas en jefes, Cosas, recortes avanzados y minijuegos a 60–240 FPS.
 * **Full Save States (solo `CNFE01` USA):**
@@ -171,6 +181,7 @@ Para ejecutarlo, abre **`Paper Mario Color Splash Recompiled.exe`** o directamen
 * [Detailed Changes From Upstream — English (`docs/CHANGES_FROM_UPSTREAM.md`)](docs/CHANGES_FROM_UPSTREAM.md)
 * [Arquitectura técnica — Español (`docs/es/TECHNICAL_ARCHITECTURE.es.md`)](docs/es/TECHNICAL_ARCHITECTURE.es.md)
 * [Technical Architecture — English (`docs/TECHNICAL_ARCHITECTURE.md`)](docs/TECHNICAL_ARCHITECTURE.md)
+* [Notas de lanzamiento `v0.2.0-beta` (`docs/RELEASE_NOTES_v0.2.0-beta.md`)](docs/RELEASE_NOTES_v0.2.0-beta.md)
 * [Notas de lanzamiento `v0.1.3-beta` (`docs/RELEASE_NOTES_v0.1.3-beta.md`)](docs/RELEASE_NOTES_v0.1.3-beta.md)
 * [Notas de lanzamiento `v0.1.2-beta` (`docs/RELEASE_NOTES_v0.1.2-beta.md`)](docs/RELEASE_NOTES_v0.1.2-beta.md)
 * [Notas de lanzamiento `v0.1.1-beta` (`docs/RELEASE_NOTES_v0.1.1-beta.md`)](docs/RELEASE_NOTES_v0.1.1-beta.md)

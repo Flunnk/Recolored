@@ -33,6 +33,7 @@
 #include "gx2.h"
 #include "gx2_cmd.h"
 #ifdef PMCS_CNFP01
+#include "pmcs_expand.h"
 #include "../pmcs_pacing.h"
 #include "../pmcs_state.h"
 #include "gfx/vulkan/pmcs_stutter_log.h"
@@ -2275,6 +2276,9 @@ HLE(gx2, GX2SwapScanBuffers) {
     }
     gfx::display_read_gamepad_ui(); // read-only; no guest reads outside auto, a pending pause view or the mouse hosts' menu watch
     float a = aspect::on_swap();  // aspect ratio of the next frame (game projections, render targets)
+#ifdef PMCS_CNFP01
+    a = pmcs::expand::on_swap(c, aspect::requested());
+#endif
     uint32 ab;
     memcpy(&ab, &a, 4);
     // the frame drew no new logic step (an interpolation hold pass): for the render-thread profiler

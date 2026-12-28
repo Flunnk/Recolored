@@ -70,16 +70,69 @@ def run(*cmd):
 if not release_host:
     BUILD_NAME = "CNFP01"
 
+# Exact CNFE01 (USA) <-> CNFP01 (EUR) code mapping derived from
+# SomeComputerGuy/paintsplash tools/recomp/release_cs_eur.txt (MPL-2.0).
+# Each range tuple is (usa_lo, usa_hi, delta) where eur_addr = usa_addr + delta.
+_CS_EUR_CODE_RANGES = (
+    (0x02000020, 0x0215D1F0, 0x00),
+    (0x0215D6E4, 0x021990B8, 0x14),
+    (0x0219A32C, 0x0219A5C8, 0x20),
+    (0x0219C428, 0x0219C51C, 0x2C),
+    (0x0219CAFC, 0x021A5B54, 0x38),
+    (0x021A5D34, 0x021A62E8, 0x6C),
+    (0x021A675C, 0x021A7480, 0x74),
+    (0x021A7704, 0x021D1D20, 0x8C),
+    (0x021D4414, 0x022D9AF4, 0x8C),
+    (0x022D9BF0, 0x022D9CDC, 0xB8),
+    (0x022D9D2C, 0x0274F810, 0xDC),
+)
+# Entries of functions whose internal instructions differ between USA and EUR.
+_CS_EUR_FUNC_ENTRIES = (
+    (0x0215D1F0, 0x0215D1F0),
+    (0x021990B8, 0x021990CC),
+    (0x0219A5C8, 0x0219A5E8),
+    (0x0219C51C, 0x0219C548),
+    (0x021A5B54, 0x021A5B8C),
+    (0x021A5B58, 0x021A5BC0),
+    (0x021A62E8, 0x021A6354),
+    (0x021A7480, 0x021A74F4),
+    (0x021A75E4, 0x021A7664),
+    (0x021D1D20, 0x021D1DAC),
+    (0x022D9AF4, 0x022D9B80),
+    (0x022D9CDC, 0x022D9D94),
+)
+# Aligned patch sites inside functions that differ internally between USA and EUR.
+_CS_EUR_SITE_OVERRIDES = {
+    0x0219BC88: 0x0219BCB4,  # paint accel 1: USA f13=f11+f13 vs EUR f6=f12+f13
+}
+_CS_USA_TO_EUR_FUNC = dict(_CS_EUR_FUNC_ENTRIES)
+_CS_EUR_TO_USA_FUNC = {e: u for u, e in _CS_EUR_FUNC_ENTRIES}
+_CS_EUR_TO_USA_SITE = {e: u for u, e in _CS_EUR_SITE_OVERRIDES.items()}
+
+def usa_to_eur(usa_addr):
+    if usa_addr in _CS_EUR_SITE_OVERRIDES:
+        return _CS_EUR_SITE_OVERRIDES[usa_addr]
+    if usa_addr in _CS_USA_TO_EUR_FUNC:
+        return _CS_USA_TO_EUR_FUNC[usa_addr]
+    for lo, hi, delta in _CS_EUR_CODE_RANGES:
+        if lo <= usa_addr < hi:
+            return usa_addr + delta
+    raise ValueError(f"Unmapped PMCS code address (USA): 0x{usa_addr:08X}")
+
+def eur_to_usa(eur_addr):
+    if eur_addr in _CS_EUR_TO_USA_SITE:
+        return _CS_EUR_TO_USA_SITE[eur_addr]
+    if eur_addr in _CS_EUR_TO_USA_FUNC:
+        return _CS_EUR_TO_USA_FUNC[eur_addr]
+    for lo, hi, delta in _CS_EUR_CODE_RANGES:
+        if lo + delta <= eur_addr < hi + delta:
+            return eur_addr - delta
+    raise ValueError(f"Unmapped PMCS code address (EUR): 0x{eur_addr:08X}")
+
 def pmcs_delta(addr):
     if BUILD_NAME != "CNFE01":
         return 0
-    if addr < 0x02180000:
-        return 0
-    if addr < 0x021E0000:
-        return -20
-    if addr < 0x02310000:
-        return -140
-    return -220
+    return eur_to_usa(addr) - addr
 
 def A(eur_addr):
     return eur_addr + pmcs_delta(eur_addr)
@@ -128,12 +181,12 @@ def find_code_file_any(needles, label=""):
         sys.exit(f"Expected 1 code_*.c containing {label or needles[0]!r}, found {len(matches)}")
     return matches[0]
 
-def find_code_file_re(pattern, label="", hint=None):
+def find_code_file_re(pattern, label="", hint=None, alternate=None):
     rx = re.compile(pattern, re.M)
     matches = []
     for path in sorted(gen.glob("code_*.c")):
         txt = gen_text(path)
-        if hint and hint not in txt:
+        if hint and hint not in txt and (not alternate or alternate not in txt):
             continue
         if rx.search(txt):
             matches.append(path)
@@ -349,6 +402,33 @@ def patch_events():
 
     return touched
 
+def patch_wheel_dispatch(touched):
+    # Script scheduler: r4 is the context before register localization.
+    entry = f"PPC_ENTER(0x{H(0x02116B84)}u);"
+    return replace_exact_gen(entry, entry + " { extern void pmcs_wheel_dispatch(Cpu*); pmcs_wheel_dispatch(c); }",
+                             touched, "R2 wheel script dispatch")
+
+def patch_wheel_wait(touched):
+    # waitframe's decrement. Support both localized registers and the
+    # --preserve-registers output, including existing generated caches.
+    marker = f"/* {H(0x024576B8)}: EDADF828 */"
+    path = find_code_file(marker, "water wheel waitframe")
+    body = gen_text(path)
+    line = next(s for s in body.splitlines() if s.endswith(marker))
+    if "pmcs_wheel_wait(" in line:
+        return path
+    for ctx, left, delta in (("r30", "f13_0", "f31_0"),
+                             ("c->r[30]", "c->f[13].ps0", "c->f[31].ps0")):
+        expr = f"to_single({left} - {delta})"
+        if expr in line:
+            hook = f"to_single(pmcs_wheel_wait({ctx}, {left}, {delta}))"
+            op = line.removesuffix(marker).strip().replace(expr, hook)
+            patched = f"    {{ extern double pmcs_wheel_wait(unsigned, double, double); {op} }} {marker}"
+            set_gen_text(path, body.replace(line, patched))
+            touched.append(path)
+            return path
+    sys.exit(f"Unexpected {BUILD_NAME} waitframe decrement at {marker}")
+
 def patch_state_tick(touched):
     # CNFE01 outer loop calls this with LR 025DD644. Enter before the
     # callee copies Cpu registers into locals or creates its stack frame.
@@ -390,6 +470,8 @@ def patch_state_title(touched):
 
 def patch_guest():
     touched = []
+    patch_wheel_dispatch(touched)
+    patch_wheel_wait(touched)
     if BUILD_NAME == "CNFE01":
         patch_state_tick(touched)
         patch_state_title(touched)
@@ -656,14 +738,23 @@ def patch_guest():
 
     # 2. Battle card painting acceleration (f_0219A5C8 & f_0219CCA4 USA):
     #    Scale the fixed +0.25f/frame paint fill acceleration by delta30.
+    #    EUR 0x0219BCB4 lies in a function with internal changes (f6 = f12 + f13
+    #    vs USA 0x0219BC88 f13 = f11 + f13), mapped via _CS_EUR_SITE_OVERRIDES (MPL-2.0).
+    if BUILD_NAME == "CNFE01":
+        replace_exact(
+            f"{{ double v = to_single(c->f[11].ps0 + c->f[13].ps0); c->f[13].ps0 = v; c->f[13].ps1 = v; }} /* {H(0x0219BCB4)}: EDAB682A */",
+            f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[11].ps0 + c->f[13].ps0 * (double)pmcs_delta30()); c->f[13].ps0 = v; c->f[13].ps1 = v; }} /* {H(0x0219BCB4)}: paint accel 30hz */",
+            "paint_accel_1",
+        )
+    else:
+        replace_exact(
+            "{ double v = to_single(c->f[12].ps0 + c->f[13].ps0); c->f[6].ps0 = v; c->f[6].ps1 = v; } /* 0219BCB4: ECCC682A */",
+            "{ extern float pmcs_delta30(void); double v = to_single(c->f[12].ps0 + c->f[13].ps0 * (double)pmcs_delta30()); c->f[6].ps0 = v; c->f[6].ps1 = v; } /* 0219BCB4: paint accel 30hz */",
+            "paint_accel_1",
+        )
     replace_exact(
-        f"{{ double v = to_single(c->f[11].ps0 + c->f[13].ps0); c->f[13].ps0 = v; c->f[13].ps1 = v; }} /* {H(0x0219BC9C)}: EDAB682A */",
-        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[11].ps0 + c->f[13].ps0 * (double)pmcs_delta30()); c->f[13].ps0 = v; c->f[13].ps1 = v; }} /* {H(0x0219BC9C)}: paint accel 30hz */",
-        "paint_accel_1",
-    )
-    replace_exact(
-        f"{{ double v = to_single(c->f[11].ps0 + c->f[8].ps0); c->f[0].ps0 = v; c->f[0].ps1 = v; }} /* {H(0x0219D72C)}: EC0B402A */",
-        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[11].ps0 + c->f[8].ps0 * (double)pmcs_delta30()); c->f[0].ps0 = v; c->f[0].ps1 = v; }} /* {H(0x0219D72C)}: paint accel 30hz */",
+        f"{{ double v = to_single(c->f[11].ps0 + c->f[8].ps0); c->f[0].ps0 = v; c->f[0].ps1 = v; }} /* {H(0x0219D750)}: EC0B402A */",
+        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[11].ps0 + c->f[8].ps0 * (double)pmcs_delta30()); c->f[0].ps0 = v; c->f[0].ps1 = v; }} /* {H(0x0219D750)}: paint accel 30hz */",
         "paint_accel_2",
     )
 
@@ -725,17 +816,29 @@ def patch_guest():
 
     # 5. Dialogue typewriter, line scroll, and wait/close timers (f_025E93EC USA):
     #    Keep A/B instant-skip polling at native FPS while pacing text printing & waits at 30 Hz.
-    replace_exact(
-        f"c->r[10] = ld32(c->r[29] + 0x00001928u); /* {H(0x025E97E0)}: 815D1928 */",
-        (f"{{ extern int pmcs_talk_tick(unsigned, int); "
-         f"uint32_t _mgr = ld32(0x100B5F7Cu); "
-         f"if (!ld8(c->r[29] + 0x1934u) && _mgr && !ld8(_mgr + 0x28u)) {{ "
-         f"Cpu _t = *c; _t.r[1] -= 0x40; _t.r[3] = c->r[29]; _t.lr = 0x{H(0x025E97E0)}u; f_{H(0x025E8510)}(&_t); "
-         f"if (_t.r[3]) st8(c->r[29] + 0x1934u, 1); }} "
-         f"if (!ld8(c->r[29] + 0x1934u) && !pmcs_talk_tick(c->r[29], 0)) goto L_{H(0x025E9EF0)}; }} "
-         f"c->r[10] = ld32(c->r[29] + 0x00001928u); /* {H(0x025E97E0)}: talk typewriter 30hz */"),
-        "talk_typewriter",
+    #    Composed cleanly with optional instant dialogue text QoL (pmcs_qol_text_starts sets +0x1934=1).
+    talk_orig = f"c->r[10] = ld32(c->r[29] + 0x00001928u); /* {H(0x025E97E0)}: 815D1928 */"
+    talk_prev = (
+        f"{{ extern int pmcs_talk_tick(unsigned, int); "
+        f"uint32_t _mgr = ld32(0x100B5F7Cu); "
+        f"if (!ld8(c->r[29] + 0x1934u) && _mgr && !ld8(_mgr + 0x28u)) {{ "
+        f"Cpu _t = *c; _t.r[1] -= 0x40; _t.r[3] = c->r[29]; _t.lr = 0x{H(0x025E97E0)}u; f_{H(0x025E8510)}(&_t); "
+        f"if (_t.r[3]) st8(c->r[29] + 0x1934u, 1); }} "
+        f"if (!ld8(c->r[29] + 0x1934u) && !pmcs_talk_tick(c->r[29], 0)) goto L_{H(0x025E9EF0)}; }} "
+        f"c->r[10] = ld32(c->r[29] + 0x00001928u); /* {H(0x025E97E0)}: talk typewriter 30hz */"
     )
+    talk_new = (
+        f"{{ extern int pmcs_talk_tick(unsigned, int); extern void pmcs_qol_text_starts(Cpu*); "
+        f"uint32_t _mgr = ld32(0x100B5F7Cu); "
+        f"if (!ld8(c->r[29] + 0x1934u) && _mgr && !ld8(_mgr + 0x28u)) {{ "
+        f"Cpu _t = *c; _t.r[1] -= 0x40; _t.r[3] = c->r[29]; _t.lr = 0x{H(0x025E97E0)}u; f_{H(0x025E8510)}(&_t); "
+        f"if (_t.r[3]) st8(c->r[29] + 0x1934u, 1); }} "
+        f"pmcs_qol_text_starts(c); "
+        f"if (!ld8(c->r[29] + 0x1934u) && !pmcs_talk_tick(c->r[29], 0)) goto L_{H(0x025E9EF0)}; }} "
+        f"c->r[10] = ld32(c->r[29] + 0x00001928u); /* {H(0x025E97E0)}: talk typewriter 30hz + instant text qol */"
+    )
+    talk_src = find_code_file_any((talk_new, talk_prev, talk_orig), "talk_typewriter")
+    replace_exact(talk_prev if talk_prev in gen_text(talk_src) else talk_orig, talk_new, "talk_typewriter")
     replace_exact(
         f"{{ double v = to_single(c->f[11].ps0 + c->f[0].ps0); c->f[11].ps0 = v; c->f[11].ps1 = v; }} /* {H(0x025E9B94)}: ED6B002A */",
         f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[11].ps0 + c->f[0].ps0 * (double)pmcs_delta30()); c->f[11].ps0 = v; c->f[11].ps1 = v; }} /* {H(0x025E9B94)}: talk scroll 30hz */",
@@ -825,7 +928,7 @@ def patch_guest():
     # Sprint 2.6: scope the moving flag to each collision call. Both paths in
     # f_0227C5F4 (USA) keep the actor in r29 and the collider in r30.
     for site in (0x0227C7E4, 0x0227C820):
-        call = f"c->lr = 0x{H(site + 4)}u; f_{H(0x021D1D34)}(c);"
+        call = f"c->lr = 0x{H(site + 4)}u; f_{H(0x021D1DAC)}(c);"
         replace_exact(
             call,
             f"""{{ /* {H(site)}: party uphill step */
@@ -980,21 +1083,21 @@ def patch_guest():
             f"loot_loop_{H(eur_addr)}",
         )
 
-    # 6. Battle Spin/Slot integer countdown (f_021714AC, code_012.c, EUR == USA):
+    # 6. Battle Spin/Slot integer countdown (f_021714AC USA / f_021714C0 EUR, code_012.c):
     replace_exact(
-        f"{{ double v = to_single(c->f[10].ps0 - c->f[31].ps0); c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {H(0x02171864)}: ED8AF828 */",
+        f"{{ double v = to_single(c->f[10].ps0 - c->f[31].ps0); c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {H(0x02171878)}: ED8AF828 */",
         f"{{ extern float pmcs_frac_sub_i(unsigned, float, float); "
         f"double v = (double)pmcs_frac_sub_i(c->r[30] ^ 0x714ACu, (float)c->f[10].ps0, (float)c->f[31].ps0); "
-        f"c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {H(0x02171864)}: btl slot 60hz */",
+        f"c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {H(0x02171878)}: btl slot 60hz */",
         "btl_slot_timer",
     )
 
-    # 7. Battle spinning angle integer increment (f_021BD42C, code_015.c):
+    # 7. Battle spinning angle integer increment (f_021BD42C USA, code_015.c):
     replace_exact(
-        f"{{ double v = to_single(c->f[13].ps0 + c->f[7].ps0); c->f[8].ps0 = v; c->f[8].ps1 = v; }} /* {H(0x021BDC24)}: ED0D382A */",
+        f"{{ double v = to_single(c->f[13].ps0 + c->f[7].ps0); c->f[8].ps0 = v; c->f[8].ps1 = v; }} /* {H(0x021BDC9C)}: ED0D382A */",
         f"{{ extern float pmcs_frac_add_i(unsigned, float, float); "
         f"double v = (double)pmcs_frac_add_i(c->r[30] ^ 0xBD42Cu, (float)c->f[13].ps0, (float)c->f[7].ps0); "
-        f"c->f[8].ps0 = v; c->f[8].ps1 = v; }} /* {H(0x021BDC24)}: btl angle 60hz */",
+        f"c->f[8].ps0 = v; c->f[8].ps1 = v; }} /* {H(0x021BDC9C)}: btl angle 60hz */",
         "btl_spin_angle",
     )
 
@@ -1079,23 +1182,23 @@ def patch_guest():
         "item_scatter_damp_30hz",
     )
 
-    # 16. Hammer / Max Paint Capacity level-up & PMeterLayout HUD (code_012.c, all EUR == USA < 0x02180000):
+    # 16. Hammer / Max Paint Capacity level-up & PMeterLayout HUD (code_012.c, EUR = USA + 0x14):
     #     a) f_0217D40C: Max paint number roll-up (+0x4EC) and highlight bounce hold (+0x4F4) at 30 Hz.
     replace_exact(
-        f"c->r[0] = c->r[4] + c->r[3]; /* {H(0x0217D454)}: 7C041A14 */",
-        f"{{ extern int pmcs_chr_blink_tick(unsigned); c->r[0] = (c->r[3] && pmcs_chr_blink_tick(c->r[31] ^ 0x17D454u)) ? (c->r[4] + c->r[3]) : c->r[4]; }} /* {H(0x0217D454)}: max paint rollup 30hz */",
+        f"c->r[0] = c->r[4] + c->r[3]; /* {H(0x0217D468)}: 7C041A14 */",
+        f"{{ extern int pmcs_chr_blink_tick(unsigned); c->r[0] = (c->r[3] && pmcs_chr_blink_tick(c->r[31] ^ 0x17D454u)) ? (c->r[4] + c->r[3]) : c->r[4]; }} /* {H(0x0217D468)}: max paint rollup 30hz */",
         "pmeter_max_rollup_30hz",
     )
     replace_exact(
-        f"c->r[0] = c->r[6] + 0xFFFFFFFFu; /* {H(0x0217D590)}: 3806FFFF */",
-        f"{{ extern uint32_t pmcs_countdown_30hz(unsigned, uint32_t); c->r[0] = pmcs_countdown_30hz(c->r[31] ^ 0x17D590u, c->r[6]); }} /* {H(0x0217D590)}: max paint bounce 30hz */",
+        f"c->r[0] = c->r[6] + 0xFFFFFFFFu; /* {H(0x0217D5A4)}: 3806FFFF */",
+        f"{{ extern uint32_t pmcs_countdown_30hz(unsigned, uint32_t); c->r[0] = pmcs_countdown_30hz(c->r[31] ^ 0x17D590u, c->r[6]); }} /* {H(0x0217D5A4)}: max paint bounce 30hz */",
         "pmeter_max_bounce_30hz",
     )
     #     b) f_0217D604: Hammer exp/level-up/drain float tweens (+1.0f -> +delta30) & 4 integer holds (+0x4E8).
     for eur_addr, opc, dst_f in (
-        (0x0217D9A8, "ED48F02A", 10),
-        (0x0217DD7C, "ED48F02A", 10),
-        (0x0217E2F0, "EDA8F02A", 13),
+        (0x0217D9BC, "ED48F02A", 10),
+        (0x0217DD90, "ED48F02A", 10),
+        (0x0217E304, "EDA8F02A", 13),
     ):
         replace_exact(
             f"{{ double v = to_single(c->f[8].ps0 + c->f[30].ps0); c->f[{dst_f}].ps0 = v; c->f[{dst_f}].ps1 = v; }} /* {H(eur_addr)}: {opc} */",
@@ -1103,29 +1206,29 @@ def patch_guest():
             f"pmeter_tween_{H(eur_addr)}",
         )
     for eur_addr, opc, dst_r, src_r in (
-        (0x0217DBD8, "38A50001", 5, 5),
-        (0x0217E170, "38C60001", 6, 6),
-        (0x0217E264, "38090001", 0, 9),
-        (0x0217E4CC, "39290001", 9, 9),
+        (0x0217DBEC, "38A50001", 5, 5),
+        (0x0217E184, "38C60001", 6, 6),
+        (0x0217E278, "38090001", 0, 9),
+        (0x0217E4E0, "39290001", 9, 9),
     ):
         replace_exact(
             f"c->r[{dst_r}] = c->r[{src_r}] + 0x00000001u; /* {H(eur_addr)}: {opc} */",
-            f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); c->r[{dst_r}] = pmcs_countup_30hz(c->r[29] ^ 0x{eur_addr & 0xFFFFFF:X}u, c->r[{src_r}]); }} /* {H(eur_addr)}: pmeter hold 30hz */",
+            f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); c->r[{dst_r}] = pmcs_countup_30hz(c->r[29] ^ 0x{eur_to_usa(eur_addr) & 0xFFFFFF:X}u, c->r[{src_r}]); }} /* {H(eur_addr)}: pmeter hold 30hz */",
             f"pmeter_hold_{H(eur_addr)}",
         )
     #     c) f_0217E6E0: Per-color paint meter fill tween (l_MeterR/B/Y, +1.0f -> +delta30).
     replace_exact(
-        f"{{ double v = to_single(c->f[9].ps0 + c->f[10].ps0); c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {H(0x0217EA24)}: ED89502A */",
-        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[9].ps0 + c->f[10].ps0 * (double)pmcs_delta30()); c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {H(0x0217EA24)}: pmeter color tween 30hz */",
+        f"{{ double v = to_single(c->f[9].ps0 + c->f[10].ps0); c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {H(0x0217EA38)}: ED89502A */",
+        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[9].ps0 + c->f[10].ps0 * (double)pmcs_delta30()); c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {H(0x0217EA38)}: pmeter color tween 30hz */",
         "pmeter_color_tween_30hz",
     )
     #     d) f_0217F084: Flying hammer-scrap orb delay (+0x24) and flight frame counter (+0x18) at 30 Hz.
     replace_exact(
-        f"{{ uint64_t t = (uint64_t)c->r[10] + 0xFFFFFFFFu; c->r[10] = (uint32_t)t; c->xer_ca = (uint8_t)(t >> 32); }} cr0_rc(c, c->r[10]); /* {H(0x0217F0C0)}: 354AFFFF */",
-        f"{{ extern uint32_t pmcs_countdown_30hz(unsigned, uint32_t); c->r[10] = ((int32_t)c->r[10] > 0) ? pmcs_countdown_30hz(c->r[31] ^ 0x17F0C0u, c->r[10]) : 0u; }} cr0_rc(c, c->r[10]); /* {H(0x0217F0C0)}: pmeter orb delay 30hz */",
+        f"{{ uint64_t t = (uint64_t)c->r[10] + 0xFFFFFFFFu; c->r[10] = (uint32_t)t; c->xer_ca = (uint8_t)(t >> 32); }} cr0_rc(c, c->r[10]); /* {H(0x0217F0D4)}: 354AFFFF */",
+        f"{{ extern uint32_t pmcs_countdown_30hz(unsigned, uint32_t); c->r[10] = ((int32_t)c->r[10] > 0) ? pmcs_countdown_30hz(c->r[31] ^ 0x17F0C0u, c->r[10]) : 0u; }} cr0_rc(c, c->r[10]); /* {H(0x0217F0D4)}: pmeter orb delay 30hz */",
         "pmeter_orb_delay_30hz",
     )
-    for eur_addr in (0x0217F144, 0x0217F1F4):
+    for eur_addr in (0x0217F158, 0x0217F208):
         replace_exact(
             f"c->r[0] = c->r[12] + 0x00000001u; /* {H(eur_addr)}: 380C0001 */",
             f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); c->r[0] = pmcs_countup_30hz(c->r[31] ^ 0x17F084u, c->r[12]); }} /* {H(eur_addr)}: pmeter orb flight 30hz */",
@@ -1135,9 +1238,9 @@ def patch_guest():
     # 17. Single-screen battle UI phase tracking (Select/Paint/Throw) & TalkWindow enemy dialogue capture.
     for eur_addr, phase in (
         (0x021990CC, 1),  # SelectAdvanced
-        (0x0219A5DC, 2),  # SelectBasic
-        (0x0219CCB8, 3),  # Paint
-        (0x0219E240, 4),  # Throw
+        (0x0219A5E8, 2),  # SelectBasic
+        (0x0219CCDC, 3),  # Paint
+        (0x0219E264, 4),  # Throw
     ):
         replace_exact(
             f"PPC_ENTER(0x{H(eur_addr)}u);",
@@ -1250,6 +1353,429 @@ def patch_guest():
         "sell_hand_pad_exit",
     )
 
+    # --- Sprint 4 (Bloque 1): Continuous high-FPS physics/timers ported from
+    # SomeComputerGuy/paintsplash (MPL-2.0) onto pmcs_delta30() / TickBudget ---
+
+    # 25. Wind and flower pot push (ddf51f91, MPL-2.0).
+    #     Note: USA 0x022A7DDC (f_022A7C6C) already uses analytical pow() damping in patch #10.
+    replace_exact(
+        f"{{ double v = to_single(c->f[11].ps0 * round25(c->f[11].ps0) + c->f[0].ps0); c->f[10].ps0 = v; c->f[10].ps1 = v; }} /* {H(0x022A8F60)}: ED4B02FA */",
+        f"{{ extern float pmcs_delta30(void); double _d30 = (double)pmcs_delta30(); double v = to_single((c->f[11].ps0 * round25(c->f[11].ps0) + c->f[0].ps0) / (_d30 * _d30)); c->f[10].ps0 = v; c->f[10].ps1 = v; }} /* {H(0x022A8F60)}: pot push way 30hz */",
+        "pot_push_way_30hz",
+    )
+    replace_exact(
+        f"c->f[10].ps0 = ppc_fsel(c->f[11].ps0, c->f[0].ps0, c->f[10].ps0); /* {H(0x022ADA70)}: FD4B02AE */",
+        f"{{ extern float pmcs_delta30(void); double v = ppc_fsel(c->f[11].ps0, c->f[0].ps0, to_single(c->f[10].ps0 * (double)pmcs_delta30())); c->f[10].ps0 = v; c->f[10].ps1 = v; }} /* {H(0x022ADA70)}: wind push 30hz */",
+        "wind_push_30hz",
+    )
+    replace_exact(
+        f"c->r[10] = c->r[10] + 0xFFFFFFFFu; /* {H(0x022AF4F4)}: 394AFFFF */",
+        f"{{ extern uint32_t pmcs_countdown_30hz(unsigned, uint32_t); c->r[10] = ((int32_t)c->r[10] > 0) ? pmcs_countdown_30hz(c->r[6] ^ 0x2AF468u, c->r[10]) : 0u; }} /* {H(0x022AF4F4)}: wind gust timer 30hz */",
+        "wind_gust_timer_30hz",
+    )
+    replace_exact(
+        f"{{ double v = to_single(c->f[13].ps0 + c->f[0].ps0); c->f[13].ps0 = v; c->f[13].ps1 = v; }} /* {H(0x022AF558)}: EDAD002A */",
+        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[13].ps0 + c->f[0].ps0 * (double)pmcs_delta30()); c->f[13].ps0 = v; c->f[13].ps1 = v; }} /* {H(0x022AF558)}: wind gust travel 30hz */",
+        "wind_gust_travel_30hz",
+    )
+    # Wind sway table phase step (f_022ADD6C USA / 0x022ADDF8 EUR): scale by pmcs_delta30().
+    # Supports both localized registers (cached build/gen) and plain-site registers (fresh recomp).
+    _ws_pc = H(0x022ADE98)
+    _ws_path = find_code_file(f"/* {_ws_pc}:", "wind_sway_phase_30hz")
+    _ws_body = gen_text(_ws_path)
+    if f"/* {_ws_pc}: wind sway phase 30hz */" not in _ws_body:
+        _ws_done = False
+        for _old, _new in (
+            (
+                f"{{ double v = to_single(c->f[12].ps0 + c->f[11].ps0); c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {_ws_pc}: ED8C582A */",
+                f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[12].ps0 + c->f[11].ps0 * (double)pmcs_delta30()); c->f[12].ps0 = v; c->f[12].ps1 = v; }} /* {_ws_pc}: wind sway phase 30hz */",
+            ),
+            (
+                f"{{ double v = to_single(f12_0 + f11_0); f12_0 = v; f12_1 = v; }} /* {_ws_pc}: ED8C582A */",
+                f"{{ extern float pmcs_delta30(void); double v = to_single(f12_0 + f11_0 * (double)pmcs_delta30()); f12_0 = v; f12_1 = v; }} /* {_ws_pc}: wind sway phase 30hz */",
+            ),
+        ):
+            if _old in _ws_body:
+                set_gen_text(_ws_path, _ws_body.replace(_old, _new, 1))
+                touched.append(_ws_path)
+                _ws_done = True
+                break
+        if not _ws_done:
+            sys.exit(f"Unexpected {BUILD_NAME} wind sway phase code at {_ws_pc}")
+    # WindRotTbl lookup (f_022ADD0C USA / 0x022ADD98 EUR): linear interpolation in native high-FPS mode.
+    _wt_enter = f"PPC_ENTER(0x{H(0x022ADD98)}u);"
+    replace_exact_gen(
+        _wt_enter,
+        _wt_enter + " { extern int pmcs_wind_sample(uint32_t, uint32_t, uint32_t); if (pmcs_wind_sample(c->r[3], c->r[4], c->r[5])) return; }",
+        touched,
+        "wind_rot_tbl_sample",
+    )
+
+    # 26. Mario slowdown in poison (e2913c98, MPL-2.0): direction ring at 30 Hz + scaled drag.
+    replace_exact(
+        f"c->r[12] = c->r[12] + 0x00000001u; /* {H(0x022ABCD4)}: 398C0001 */",
+        f"{{ extern int pmcs_chr_blink_tick(unsigned); c->r[12] = c->r[12] + (uint32_t)pmcs_chr_blink_tick(c->r[31] ^ 0x2ABC48u); }} /* {H(0x022ABCD4)}: poison dir ring 30hz */",
+        "poison_dir_ring_30hz",
+    )
+    replace_exact(
+        f"c->r[12] = c->r[12] + 0x00000001u; /* {H(0x022ABCFC)}: 398C0001 */",
+        f"{{ uint32_t _k = (c->r[5] - c->r[31]) / 12u; if (_k > c->r[12]) c->r[12] = _k; }} /* {H(0x022ABCFC)}: poison dir count */",
+        "poison_dir_count",
+    )
+    for eur_addr in (0x022AC7D8, 0x022AC848, 0x022AC8A4):
+        replace_exact(
+            f"{{ double v = to_single(c->f[1].ps0 * round25(c->f[30].ps0)); c->f[9].ps0 = v; c->f[9].ps1 = v; }} /* {H(eur_addr)}: ED2107B2 */",
+            f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[1].ps0 * round25(c->f[30].ps0) * (double)pmcs_delta30()); c->f[9].ps0 = v; c->f[9].ps1 = v; }} /* {H(eur_addr)}: poison drag 30hz */",
+            f"poison_drag_{H(eur_addr)}",
+        )
+    replace_exact(
+        f"{{ double v = to_single(c->f[8].ps0 * round25(c->f[10].ps0)); c->f[9].ps0 = v; c->f[9].ps1 = v; }} /* {H(0x022AC9D4)}: ED2802B2 */",
+        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[8].ps0 * round25(c->f[10].ps0) * (double)pmcs_delta30()); c->f[9].ps0 = v; c->f[9].ps1 = v; }} /* {H(0x022AC9D4)}: poison drag 30hz */",
+        "poison_drag_022AC9D4",
+    )
+
+    # 27. Cutout entry/exit speed (918ad4af, MPL-2.0): continuous delta30 scaling (no g_rounds).
+    for eur_addr, opc, f_dst, f_a, f_b, op in (
+        (0x0230DCA4, "EFBD5828", 29, 29, 11, "-"),  # f_0230DB48 USA 0x0230DBC8 (Mode2d Huey/Flag descent)
+        (0x0231048C, "EC40682A", 2,  0,  13, "+"),  # f_02310368 USA 0x023103B0 (PlayerEnter DRC descent)
+        (0x02310710, "EC420028", 2,  2,  0,  "-"),  # f_023105B4 USA 0x02310634 (PlayerEscape DRC ascent)
+        (0x02311230, "EC21602A", 1,  1,  12, "+"),  # f_02311034 USA 0x02311154
+        (0x0231129C, "EC21582A", 1,  1,  11, "+"),  # f_02311034 USA 0x023111C0
+        (0x02311A0C, "EC01F028", 0,  1,  30, "-"),  # f_02311864 USA 0x02311930
+        (0x02311A20, "EC21F028", 1,  1,  30, "-"),  # f_02311864 USA 0x02311944
+        (0x02311A44, "EC21F028", 1,  1,  30, "-"),  # f_02311864 USA 0x02311968
+        (0x0230F27C, "ED8C682A", 12, 12, 13, "+"),  # f_0230F158 USA 0x0230F1A0
+        (0x0230F290, "EC216828", 1,  1,  13, "-"),  # f_0230F158 USA 0x0230F1B4
+        (0x0230F2B8, "EFFF0028", 31, 31, 0,  "-"),  # f_0230F158 USA 0x0230F1DC
+    ):
+        replace_exact(
+            f"{{ double v = to_single(c->f[{f_a}].ps0 {op} c->f[{f_b}].ps0); c->f[{f_dst}].ps0 = v; c->f[{f_dst}].ps1 = v; }} /* {H(eur_addr)}: {opc} */",
+            f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[{f_a}].ps0 {op} c->f[{f_b}].ps0 * (double)pmcs_delta30()); c->f[{f_dst}].ps0 = v; c->f[{f_dst}].ps1 = v; }} /* {H(eur_addr)}: cutout 30hz */",
+            f"cutout_{H(eur_addr)}",
+        )
+
+    # 28. Rumble, damage blink, pull lerp, and burn/sink state machine (8c0b3c61, MPL-2.0).
+    replace_exact(
+        f"c->r[12] = c->r[7] + 0xFFFFFFFFu; /* {H(0x0243B604)}: 3987FFFF */",
+        f"{{ extern uint32_t pmcs_countdown_30hz(unsigned, uint32_t); c->r[12] = pmcs_countdown_30hz(c->r[30] ^ 0x43B528u, c->r[7]); }} /* {H(0x0243B604)}: rumble timer 30hz */",
+        "rumble_timer_30hz",
+    )
+    replace_exact(
+        f"c->r[12] = ld32(c->r[31] + 0x00000CB4u); /* {H(0x0231BFB4)}: 819F0CB4 */",
+        f"{{ extern int pmcs_tick_30hz_immediate(unsigned); if (!pmcs_tick_30hz_immediate(c->r[31] ^ 0x31BEB8u)) goto L_{H(0x0231C0B0)}; }} c->r[12] = ld32(c->r[31] + 0x00000CB4u); /* {H(0x0231BFB4)}: mario blink 30hz */",
+        "mario_blink_30hz",
+    )
+    replace_exact(
+        f"{{ uint32_t ea = c->r[12] + 0x0000777Cu; {{ double v = ldf32(ea); c->f[13].ps0 = v; c->f[13].ps1 = v; }} }} /* {H(0x0231D34C)}: C1AC777C */",
+        f"{{ extern float pmcs_delta30(void); uint32_t ea = c->r[12] + 0x0000777Cu; double v = to_single(ldf32(ea) * (double)pmcs_delta30()); c->f[13].ps0 = v; c->f[13].ps1 = v; }} /* {H(0x0231D34C)}: pull lerp 30hz */",
+        "pull_lerp_30hz",
+    )
+    #     f_0232EB40: pace only duration counters and vertical sink/rise steps (do not freeze movement).
+    replace_exact(
+        f"c->r[10] = c->r[10] + 0x00000001u; /* {H(0x0232EC7C)}: 394A0001 */",
+        f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); c->r[10] = pmcs_countup_30hz(c->r[28] ^ 0x32EBA0u, c->r[10]); }} /* {H(0x0232EC7C)}: burn state timer 30hz */",
+        "burn_state_timer_30hz",
+    )
+    replace_exact(
+        f"c->r[9] = c->r[9] + 0x00000001u; /* {H(0x0232F128)}: 39290001 */",
+        f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); c->r[9] = pmcs_countup_30hz(c->r[28] ^ 0x32F04Cu, c->r[9]); }} /* {H(0x0232F128)}: burn sub timer 30hz */",
+        "burn_sub_timer_30hz",
+    )
+    for eur_addr, opc, f_dst, f_a, f_b, op in (
+        (0x0232F2E8, "EFFF6828", 31, 31, 13, "-"),  # USA 0x0232F20C
+        (0x0232F308, "EDAD4828", 13, 13, 9,  "-"),  # USA 0x0232F22C
+        (0x0232F31C, "EFFF6828", 31, 31, 13, "-"),  # USA 0x0232F240
+        (0x0232F340, "EFFF5828", 31, 31, 11, "-"),  # USA 0x0232F264
+        (0x0232F3AC, "EDAD602A", 13, 13, 12, "+"),  # USA 0x0232F2D0
+        (0x0232F3CC, "ED4A6828", 10, 10, 13, "-"),  # USA 0x0232F2F0
+    ):
+        replace_exact(
+            f"{{ double v = to_single(c->f[{f_a}].ps0 {op} c->f[{f_b}].ps0); c->f[{f_dst}].ps0 = v; c->f[{f_dst}].ps1 = v; }} /* {H(eur_addr)}: {opc} */",
+            f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[{f_a}].ps0 {op} c->f[{f_b}].ps0 * (double)pmcs_delta30()); c->f[{f_dst}].ps0 = v; c->f[{f_dst}].ps1 = v; }} /* {H(eur_addr)}: burn step 30hz */",
+            f"burn_step_{H(eur_addr)}",
+        )
+
+    # 29. Scene/Roshambo fades (8e3511f7), card message hold (6fa76490), slow card flick (a794c627), MPL-2.0.
+    replace_exact(
+        f"c->r[12] = c->r[12] + 0x00000001u; /* {H(0x0223A260)}: 398C0001 */",
+        f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); c->r[12] = pmcs_countup_30hz(c->r[30] ^ 0x23A1D4u, c->r[12]); }} /* {H(0x0223A260)}: scene fade 30hz */",
+        "scene_fade_30hz",
+    )
+    replace_exact(
+        f"c->r[7] = c->r[7] + 0x00000001u; /* {H(0x02602D70)}: 38E70001 */",
+        f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); c->r[7] = pmcs_countup_30hz(c->r[30] ^ 0x602C94u, c->r[7]); }} /* {H(0x02602D70)}: card msg hold 30hz */",
+        "card_msg_hold_30hz",
+    )
+    replace_exact(
+        f"c->r[0] = ld32(c->r[31] + 0x00000118u); /* {H(0x02425D4C)}: 801F0118 */",
+        f"{{ extern uint32_t pmcs_card_flick_count(uint32_t); c->r[0] = pmcs_card_flick_count(ld32(c->r[31] + 0x00000118u)); }} /* {H(0x02425D4C)}: card flick window 30hz */",
+        "card_flick_window_30hz",
+    )
+
+    # 30. Falling enemies/objects (74f38478, MPL-2.0): f_022E2748 hardcodes dt = 1/30 per frame.
+    #     Scale acceleration and position integration continuously by delta30.
+    replace_exact(
+        f"{{ double v = to_single(c->f[0].ps0 + c->f[13].ps0); c->f[11].ps0 = v; c->f[11].ps1 = v; }} /* {H(0x022E28F4)}: ED60682A */",
+        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[0].ps0 + c->f[13].ps0 * (double)pmcs_delta30()); c->f[11].ps0 = v; c->f[11].ps1 = v; }} /* {H(0x022E28F4)}: enemy fall accel 30hz */",
+        "enemy_fall_accel_30hz",
+    )
+    replace_exact(
+        f"{{ double v = to_single(c->f[11].ps0 + c->f[12].ps0); c->f[30].ps0 = v; c->f[30].ps1 = v; }} /* {H(0x022E2904)}: EFCB602A */",
+        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[11].ps0 + c->f[12].ps0 * (double)pmcs_delta30()); c->f[30].ps0 = v; c->f[30].ps1 = v; }} /* {H(0x022E2904)}: enemy fall mid 30hz */",
+        "enemy_fall_mid_30hz",
+    )
+    replace_exact(
+        f"{{ double v = to_single(c->f[30].ps0 * round25(c->f[31].ps0) + c->f[1].ps0); c->f[1].ps0 = v; c->f[1].ps1 = v; }} /* {H(0x022E2914)}: EC3E0FFA */",
+        f"{{ extern float pmcs_delta30(void); double v = to_single((c->f[30].ps0 * round25(c->f[31].ps0)) * (double)pmcs_delta30() + c->f[1].ps0); c->f[1].ps0 = v; c->f[1].ps1 = v; }} /* {H(0x022E2914)}: enemy fall pos 30hz */",
+        "enemy_fall_pos_30hz",
+    )
+
+    # --- Bloque 2 (Parte A): Optional QoL mods & cheats ported from SomeComputerGuy/paintsplash (MPL-2.0) ---
+    def inject_before_marker(eur_pc, snippet, label):
+        h_pc = H(eur_pc)
+        pat = rf"^    [^\n]+/\* {h_pc}: [A-F0-9]{{8}} \*/$"
+        path = find_code_file_re(pat, label, hint=f"/* {h_pc}:")
+        body = gen_text(path)
+        if snippet in body:
+            touched.append(path)
+            return path
+        matches = re.findall(pat, body, re.M)
+        if len(matches) != 1:
+            sys.exit(f"Unexpected {BUILD_NAME} QoL code at {h_pc} ({label})")
+        set_gen_text(path, body.replace(matches[0], snippet + "\n" + matches[0]))
+        touched.append(path)
+        return path
+
+    def wrap_line_marker(eur_pc, replacement_fn, label, done_tag):
+        h_pc = H(eur_pc)
+        pat = rf"^    [^\n]+/\* {h_pc}: [A-F0-9]{{8}} \*/$"
+        path = find_code_file_re(pat + "|" + re.escape(done_tag), label, hint=f"/* {h_pc}:", alternate=done_tag)
+        body = gen_text(path)
+        if done_tag in body:
+            touched.append(path)
+            return path
+        matches = re.findall(pat, body, re.M)
+        if len(matches) != 1:
+            sys.exit(f"Unexpected {BUILD_NAME} QoL code at {h_pc} ({label})")
+        set_gen_text(path, body.replace(matches[0], replacement_fn(matches[0].strip())))
+        touched.append(path)
+        return path
+
+    # Paint Splash v0.7.2 (MPL-2.0), adapted to Recolored's variable timestep.
+    # Keep original calls inside the recompiler's spill/reload sequence. This
+    # also upgrades an existing --runtime-only cache with localized registers.
+    def card_call(pc, target, code):
+        function = f"f_{H(target)}(c);"
+        tag = f"/* card_call_{H(pc)} */"
+        def wrap(line):
+            if line.count(function) != 1:
+                sys.exit(f"Unexpected original call at {H(pc)}")
+            body = code.replace("ORIGINAL", function)
+            if "r31 =" in line:
+                body = body.replace("c->r[31]", "r31")
+            return "    " + line.replace(function, "{ " + body + " }") + " " + tag
+        wrap_line_marker(pc, wrap, tag, tag)
+
+    card_call(0x022B3AB4, 0x02228A04, "extern int pmcs_qol_first_strike(Cpu*); if (pmcs_qol_first_strike(c)) c->r[3]=1; else { ORIGINAL }")
+    inject_before_marker(0x022B3B94, "    { extern void pmcs_qol_skip_battle(Cpu*); pmcs_qol_skip_battle(c); }", "qol_skip_battle")
+    card_call(0x0261F3D8, 0x0261EBE8, "extern int pmcs_qol_stock(void); if (pmcs_qol_stock()) c->r[3]=1; else { ORIGINAL }")
+    card_call(0x022FD1C0, 0x024315B4, "extern void pmcs_qol_cutout_card(Cpu*); ORIGINAL pmcs_qol_cutout_card(c);")
+    card_call(0x021A2A8C, 0x02203398, "extern unsigned pmcs_qol_spin_card(Cpu*,unsigned); ORIGINAL c->r[3]=pmcs_qol_spin_card(c,c->r[3]);")
+    for pc, target, reg, flag in [(0x02482A80, 0x02221A28, 4, 1), (0x0254AA0C, 0x022C821C, 3, 0)]:
+        card_call(pc, target, "extern void pmcs_qol_thing_query(Cpu*,unsigned,int); "
+                  f"unsigned key=c->r[{reg}]; ORIGINAL pmcs_qol_thing_query(c,key,{flag});")
+    card_call(0x022C7E1C, 0x02221AA8, "extern void pmcs_qol_squeezed(unsigned); pmcs_qol_squeezed(c->r[4]); ORIGINAL")
+    card_call(0x022B568C, 0x022B53E4, "extern void pmcs_qol_room_changed(void); pmcs_qol_room_changed(); ORIGINAL")
+    for pc in (0x02628168, 0x02628B08, 0x02628BF8, 0x0262818C):
+        card_call(pc, 0x0221253C if pc == 0x0262818C else 0x02221A28,
+                  "extern int pmcs_qol_copies(void); if (pmcs_qol_copies()) c->r[3]=0; else { ORIGINAL }")
+    for pc in (0x02203ED0, 0x02203F48):
+        card_call(pc, 0x02221A28, "extern void pmcs_qol_replica_taken(Cpu*,unsigned); "
+                  "ORIGINAL pmcs_qol_replica_taken(c,c->r[31]);")
+
+    def field_op(pc, operation):
+        tag = f"/* field_op_{H(pc)} */"
+        def wrap(line):
+            localized = re.search(r"\b(?:r\d+|f\d+_0)\b", line) is not None
+            op = operation
+            if not localized:
+                op = re.sub(r"\br(\d+)\b", r"c->r[\1]", op)
+                op = re.sub(r"\bf(\d+)_([01])\b", r"c->f[\1].ps\2", op)
+            return "    { " + op.replace("ORIGINAL", line) + " } " + tag
+        wrap_line_marker(pc, wrap, tag, tag)
+
+    field_op(0x021EC66C, "extern unsigned pmcs_qol_weapon(unsigned); ORIGINAL r31=pmcs_qol_weapon(r31);")
+    field_op(0x02430760, "extern unsigned pmcs_qol_cutout_marks(unsigned); ORIGINAL r0=pmcs_qol_cutout_marks(r0);")
+    field_op(0x022C7D20, "extern int pmcs_qol_copies(void); ORIGINAL if (pmcs_qol_copies()) r0=1;")
+    field_op(0x021A26A4, "extern int pmcs_qol_skip_replica(Cpu*,unsigned); ORIGINAL r17=pmcs_qol_skip_replica(c,r22);")
+    field_op(0x022802B0, "extern int pmcs_ignore_floor(unsigned); if (r3 && pmcs_ignore_floor(r25)) r3=0; ORIGINAL")
+    field_op(0x0253D11C, "extern void pmcs_field_speed(unsigned); pmcs_field_speed(r12); ORIGINAL")
+    field_op(0x025E3204, "extern void pmcs_field_speed_done(unsigned); pmcs_field_speed_done(r29); ORIGINAL")
+    # Acceleration, braking and X/Z travel on Draggadon are per update.
+    for pc, reg in ((0x0229E60C, 9), (0x0229E638, 11)):
+        field_op(pc, f"extern float pmcs_delta30(void); double prev=f{reg}_0; f{reg}_0*=pmcs_delta30(); ORIGINAL f{reg}_0=prev;")
+    for pc in (0x0229E74C, 0x0229E79C):
+        field_op(pc, "extern float pmcs_delta30(void); ORIGINAL f12_0=f12_1=to_single(f12_0*pmcs_delta30());")
+    field_op(0x0229D308, "extern float pmcs_ride_turn(unsigned,float); f1_0=f1_1=pmcs_ride_turn(r30,(float)f1_0); ORIGINAL")
+
+    # Accumulate elapsed 60 Hz frames across multi-tick waitframe(1.0f) suspends for
+    # AngelScript frame-count getters (f_02457D60, getFieldFrameCount, getBattleFrameCount, getFrameCount).
+    for pc in (0x02457E5C, 0x02457ED4, 0x02457F4C, 0x02457FC8):
+        field_op(pc, "extern void pmcs_script_fc_ctx(unsigned); pmcs_script_fc_ctx(r3); ORIGINAL")
+    for pc in (0x02457E88, 0x02457F00, 0x02457F7C):
+        field_op(pc, "extern float pmcs_script_frame_count(float); ORIGINAL f1_0=f1_1=pmcs_script_frame_count((float)f1_0);")
+    for pc in (0x02457E9C, 0x02457F14, 0x02457F90, 0x02457FD4):
+        card_call(pc, 0x02116288, "extern float pmcs_script_frame_count(float); ORIGINAL c->f[1].ps0=c->f[1].ps1=pmcs_script_frame_count((float)c->f[1].ps0);")
+
+    # 31. Unused battle cards (unused_cards.cpp, MPL-2.0)
+    inject_before_marker(0x02170848, "    { extern void pmcs_qol_turn_ends(Cpu*); pmcs_qol_turn_ends(c); }", "qol_turn_ends_1")
+    inject_before_marker(0x02170DE8, "    { extern void pmcs_qol_turn_ends(Cpu*); pmcs_qol_turn_ends(c); }", "qol_turn_ends_2")
+    inject_before_marker(0x02188024, "    { extern void pmcs_qol_battle_ends(Cpu*); pmcs_qol_battle_ends(c); }", "qol_battle_ends")
+
+    # 32. Smart card swap when deck is full (card_upgrades.cpp, MPL-2.0)
+    inject_before_marker(0x022C76A4, "    { extern int pmcs_qol_card_fits(Cpu*); if (pmcs_qol_card_fits(c)) return; }", "qol_card_fits")
+    inject_before_marker(0x022C7868, "    { extern void pmcs_qol_card_comes(Cpu*); pmcs_qol_card_comes(c); }", "qol_card_comes")
+    wrap_line_marker(
+        0x02623380,
+        lambda orig: f"    {{ extern int pmcs_qol_shop_has_room(Cpu*); if (!pmcs_qol_shop_has_room(c)) {{ {orig} }} }} /* qol_shop_has_room */",
+        "qol_shop_has_room",
+        "/* qol_shop_has_room */",
+    )
+    wrap_line_marker(
+        0x025E92B4,
+        lambda orig: f"    {orig} {{ extern void pmcs_qol_shop_question(Cpu*); pmcs_qol_shop_question(c); }} /* qol_shop_question */",
+        "qol_shop_question",
+        "/* qol_shop_question */",
+    )
+    inject_before_marker(
+        0x0262380C,
+        f"    {{ extern int pmcs_qol_shop_trades(Cpu*); if (pmcs_qol_shop_trades(c)) {{ c->r[0] = 5u; st32(c->r[31] + 0x38u, c->r[0]); c->r[25] = c->r[31] + 0x134u; goto L_{H(0x02623470)}; }} }}",
+        "qol_shop_trades",
+    )
+
+    # 33. Instant dialogue text (instant_text.cpp, MPL-2.0) - TextStarts is composed above in talk_typewriter.
+    wrap_line_marker(
+        0x025E9838,
+        lambda orig: f"    {orig} {{ extern void pmcs_qol_text_read(Cpu*); pmcs_qol_text_read(c); }} /* qol_text_read */",
+        "qol_text_read",
+        "/* qol_text_read */",
+    )
+    wrap_line_marker(
+        0x025E8F50,
+        lambda orig: f"    {orig} {{ extern void pmcs_qol_text_spoken(Cpu*); pmcs_qol_text_spoken(c); }} /* qol_text_spoken */",
+        "qol_text_spoken",
+        "/* qol_text_spoken */",
+    )
+
+    # 34. Skip intro movie with clean audio fade (intro_skip.cpp, MPL-2.0)
+    wrap_line_marker(
+        0x024431C0,
+        lambda orig: f"    {{ extern int pmcs_qol_intro_film(Cpu*); if (!pmcs_qol_intro_film(c)) {{ {orig} }} }} /* qol_intro_film */",
+        "qol_intro_film",
+        "/* qol_intro_film */",
+    )
+    wrap_line_marker(
+        0x0244322C,
+        lambda orig: f"    {{ extern int pmcs_qol_intro_film_key(Cpu*); if (!pmcs_qol_intro_film_key(c)) {{ {orig} }} }} /* qol_intro_film_key */",
+        "qol_intro_film_key",
+        "/* qol_intro_film_key */",
+    )
+
+    # 35. Optional Cheats QoL: Disable Kamek, Free Battle Spin, Hammer Scraps x2/x5/x10 (cheats.cpp, MPL-2.0)
+    inject_before_marker(0x022CB4F0, "    { extern void pmcs_qol_kamek_comes(Cpu*); pmcs_qol_kamek_comes(c); }", "qol_kamek_comes")
+    inject_before_marker(0x022C7400, "    { extern void pmcs_qol_scraps_counted(Cpu*); pmcs_qol_scraps_counted(c); }", "qol_scraps_counted")
+    inject_before_marker(0x021EC904, "    { extern void pmcs_qol_spin_prices(Cpu*); pmcs_qol_spin_prices(c); }", "qol_spin_prices")
+    inject_before_marker(0x021A5868, "    { extern void pmcs_qol_spin_runs(Cpu*); pmcs_qol_spin_runs(c); }", "qol_spin_runs")
+    wrap_line_marker(
+        0x024C4480,
+        lambda orig: f"    {orig} {{ extern void pmcs_qol_huey_pays(Cpu*); pmcs_qol_huey_pays(c); }} /* qol_huey_pays */",
+        "qol_huey_pays",
+        "/* qol_huey_pays */",
+    )
+
+    # --- Bloque 3 (Parte B): Real Ultrawide / Expand mode (16:10 .. 21.5:9) ported from paintsplash (MPL-2.0) ---
+    # 36. Camera region, title/one-picture cameras, and restore
+    wrap_line_marker(
+        0x0235DED0,
+        lambda orig: f"    {orig} {{ extern void pmcs_expand_camera_region(Cpu*); pmcs_expand_camera_region(c); }} /* expand_camera_region */",
+        "expand_camera_region",
+        "/* expand_camera_region */",
+    )
+    inject_before_marker(0x023BD794, "    { extern void pmcs_expand_one_picture_cameras(Cpu*); pmcs_expand_one_picture_cameras(c); }", "expand_one_picture_cameras")
+    inject_before_marker(0x023BE194, "    { extern void pmcs_expand_title_cameras(Cpu*); pmcs_expand_title_cameras(c); }", "expand_title_cameras")
+    wrap_line_marker(
+        0x023BE534,
+        lambda orig: f"    {orig} {{ extern void pmcs_expand_restore(Cpu*); pmcs_expand_restore(c); }} /* expand_restore */",
+        "expand_restore",
+        "/* expand_restore */",
+    )
+
+    # 37. DRC 2D sheets, layouts, cutout line/sheet, cards, actors, coins, enemies monitor, and lists
+    inject_before_marker(0x0238D284, "    { extern void pmcs_expand_sheet_place(Cpu*); pmcs_expand_sheet_place(c); }", "expand_sheet_place")
+    # Layout + LayoutPlace share one hook; Part + LayoutPartPlace share one hook (avoid double execution).
+    inject_before_marker(0x02630EE4, "    { extern void pmcs_expand_layout_place(Cpu*); pmcs_expand_layout_place(c); }", "expand_layout_place")
+    inject_before_marker(0x026312B0, "    { extern void pmcs_expand_layout_part_place(Cpu*); pmcs_expand_layout_part_place(c); }", "expand_layout_part_place")
+    inject_before_marker(0x022FBB18, "    { extern void pmcs_expand_cut_line_begin(Cpu*); pmcs_expand_cut_line_begin(c); }", "expand_cut_line_begin")
+    inject_before_marker(0x022FBB40, "    { extern void pmcs_expand_cut_line_end(Cpu*); pmcs_expand_cut_line_end(c); }", "expand_cut_line_end")
+    wrap_line_marker(
+        0x02304DB0,
+        lambda orig: f"    {{ extern void pmcs_expand_cut_sheet(unsigned, float); pmcs_expand_cut_sheet(c->r[31], (float)c->f[0].ps0); }} /* expand_cut_sheet */",
+        "expand_cut_sheet",
+        "/* expand_cut_sheet */",
+    )
+    wrap_line_marker(
+        0x022F18F8,
+        lambda orig: f"    {{ extern void pmcs_expand_cut_sheet(unsigned, float); pmcs_expand_cut_sheet(c->r[30], (float)c->f[9].ps0); }} /* expand_cut_sheet_fit */",
+        "expand_cut_sheet_fit",
+        "/* expand_cut_sheet_fit */",
+    )
+    inject_before_marker(0x02424950, "    { extern void pmcs_expand_card_scale(Cpu*); pmcs_expand_card_scale(c); }", "expand_card_scale")
+    wrap_line_marker(
+        0x02162738,
+        lambda orig: f"    {orig} {{ extern void pmcs_expand_actor_scale(Cpu*); pmcs_expand_actor_scale(c); }} /* expand_actor_scale */",
+        "expand_actor_scale",
+        "/* expand_actor_scale */",
+    )
+    for eur_site, reg, add, mode, lbl in (
+        (0x0242758C, 6, 0, 2, "expand_row_cards_1"),
+        (0x02427B30, 8, 1, 1, "expand_row_cards_2"),
+        (0x02426E38, 27, 0, 2, "expand_row_cards_3"),
+        (0x0242CB44, 0, 0, 2, "expand_row_cards_4"),
+        (0x0242CC84, 3, 0, 2, "expand_row_cards_5"),
+    ):
+        rhs = f"pmcs_expand_row_cards() + {add}" if add else "pmcs_expand_row_cards()"
+        tag = f"/* {lbl} */"
+        wrap_line_marker(
+            eur_site,
+            lambda orig, r=reg, expr=rhs, m=mode, t=tag: f"    {{ extern int pmcs_expand_row_cards(void); cr_set_s_m(c, 0, (int32_t)c->r[{r}], {expr}, {m}); }} {t}",
+            lbl,
+            tag,
+        )
+    wrap_line_marker(
+        0x02184834,
+        lambda orig: f"    {{ extern int pmcs_expand_enemies(Cpu*); if (pmcs_expand_enemies(c)) goto L_{H(0x021848B0)}; }} {orig} /* expand_enemies */",
+        "expand_enemies",
+        "/* expand_enemies */",
+    )
+    inject_before_marker(0x0238CA8C, "    { extern void pmcs_expand_pose(Cpu*); pmcs_expand_pose(c); }", "expand_pose")
+    wrap_line_marker(
+        0x02421238,
+        lambda orig: "    { extern void pmcs_expand_status_floor(Cpu*); pmcs_expand_status_floor(c); } /* expand_status_floor */",
+        "expand_status_floor",
+        "/* expand_status_floor */",
+    )
+    wrap_line_marker(
+        0x02420184,
+        lambda orig: "    { extern int pmcs_expand_status_rows(int); c->r[3] = (uint32_t)pmcs_expand_status_rows((int)c->r[4]); } /* expand_status_rows */",
+        "expand_status_rows",
+        "/* expand_status_rows */",
+    )
+    inject_before_marker(
+        0x0241A1D4,
+        "    { extern int pmcs_expand_item_rows(unsigned); if (c->r[3]) { c->r[3] = (uint32_t)pmcs_expand_item_rows(c->r[3]); return; } }",
+        "expand_item_rows",
+    )
+
     touched.extend(patch_things())
     touched.extend(patch_events())
     return tuple(flush_gen(touched))
@@ -1280,7 +1806,7 @@ _PATCHED_EUR_SITES = [
     0x021EF104, 0x021EF37C, 0x02186950, 0x02186940, 0x0241F588, 0x0241D5E4,
     0x0241DBD8, 0x0241DC10, 0x022B37C8, 0x0231348C, 0x02416058, 0x024160B0,
     # Sprint 2 high-FPS gameplay/UI sites (grav, card paint, card tween, dialogue)
-    0x0224FD40, 0x0219BC9C, 0x0219D72C, 0x024244FC, 0x025E97E0,
+    0x0224FD40, 0x0219BCB4, 0x0219D750, 0x024244FC, 0x025E97E0,
     # Sprint 2.5 Party followers & Chr timer high-FPS sites
     0x02313C28, 0x023152C4, 0x023156B8, 0x023163B8, 0x0231699C,
     0x023176A8, 0x02319214, 0x02319320, 0x0231A02C, 0x0224BC3C,
@@ -1299,12 +1825,12 @@ _PATCHED_EUR_SITES = [
     0x02146BBC, 0x02146EEC, 0x021472D0, 0x0214C5C0, 0x0214C66C,
     0x0214D288, 0x0214D324, 0x021511B4, 0x021514A0, 0x02151888,
     # Other high-FPS timers & physics
-    0x02171864, 0x021BDC24, 0x0225FBF0, 0x022A7E60, 0x0231C7D0,
+    0x02171878, 0x021BDC9C, 0x0225FBF0, 0x022A7E60, 0x0231C7D0,
     0x02504744, 0x0259E970,
     # Overworld/post-battle item reveal delay, post-spawn timer, scatter damping, and despawn/blink timers (code_023.c)
     0x022C46CC, 0x022C42BC, 0x022C45A4, 0x022C1FD8, 0x022C2080,
-    # Hammer / Max Paint Capacity level-up & PMeterLayout HUD (code_012.c, EUR == USA)
-    0x0217D454, 0x0217D9A8, 0x0217EA24, 0x0217F0C0,
+    # Hammer / Max Paint Capacity level-up & PMeterLayout HUD (code_012.c, EUR = USA + 0x14)
+    0x0217D468, 0x0217D9BC, 0x0217EA38, 0x0217F0D4,
     # Battle card menu .bflyt layout animation playback speed QoL (code_053.c)
     0x02630ADC, 0x02632100,
     # NPC RunAway / RunAwayLoop 30 Hz direction-reroll countdown (code_044.c)
@@ -1319,6 +1845,35 @@ _PATCHED_EUR_SITES = [
     0x02622010, 0x02621394,
     # Dialogue choice WdwSelect cursor slide tween (code_050.c, USA 0x025E41F4)
     0x025E42D0,
+    # Sprint 4 (Bloque 1): wind/pot push, poison, cutout, rumble/blink/pull/burn, fades/card msg/flick, enemy fall
+    0x022A8F60, 0x022ADA70, 0x022ADE98, 0x022AF4F4,
+    0x022ABCD4, 0x022AC7D8,
+    0x0230DCA4, 0x0231048C, 0x02310710, 0x02311230, 0x02311A0C, 0x0230F27C,
+    0x0243B604, 0x0231BFB4, 0x0231D34C, 0x0232EC7C,
+    0x0223A260, 0x02602D70, 0x02425D4C,
+    0x022E28F4,
+    # Bloque 2 (Parte A): Optional QoL mods & cheats (EUR addrs, MPL-2.0)
+    # Unused battle cards
+    0x02170848, 0x02170DE8, 0x02188024,
+    # Smart card swap when deck is full
+    0x022C76A4, 0x022C7868, 0x02623380, 0x025E92B4, 0x0262380C,
+    # Instant dialogue text (TextStarts shares function with 0x025E97E0)
+    0x025E9838, 0x025E8F50,
+    # Skip intro movie
+    0x024431C0, 0x0244322C,
+    # Optional Cheats QoL (No Kamek, Free Battle Spin, Hammer Scraps)
+    0x022CB4F0, 0x022C7400, 0x021EC904, 0x021A5868, 0x024C4480,
+    # Thing cards, endgame shop stock, block collision, field speed and Draggadon
+    0x022B3AB4, 0x022B3B94, 0x0261F3D8, 0x022FD1C0, 0x021A2A8C, 0x02482A80, 0x0254AA0C, 0x022C7E1C,
+    0x022B568C, 0x02628168, 0x02628B08, 0x02628BF8, 0x0262818C, 0x02203ED0,
+    0x02203F48, 0x021EC66C, 0x02430760, 0x022C7D20, 0x021A26A4, 0x022802B0,
+    0x0253D11C, 0x025E3204, 0x0229E60C, 0x0229E638, 0x0229E74C, 0x0229E79C, 0x0229D308,
+    # Bloque 3 (Parte B): Real Ultrawide / Expand mode (EUR addrs, MPL-2.0)
+    0x0235DED0, 0x023BD794, 0x023BE194, 0x023BE534, 0x0238D284,
+    0x02630EE4, 0x026312B0, 0x022FBB18, 0x022FBB40, 0x02304DB0,
+    0x022F18F8, 0x02424950, 0x02162738, 0x0242758C, 0x02427B30,
+    0x02426E38, 0x0242CB44, 0x0242CC84, 0x02184834, 0x0238CA8C,
+    0x02421238, 0x02420184, 0x0241A1D4,
 ]
 
 host_only = "--host-only" in sys.argv
@@ -1399,7 +1954,11 @@ if host_only and BUILD_NAME == "CNFE01":
     touched = []
     boundary = patch_state_tick(touched)
     title_units = patch_state_title(touched)
+    wheel_unit = patch_wheel_wait(touched)
+    dispatch_unit = patch_wheel_dispatch(touched)
     flush_gen(touched)
+    compile_guest(dispatch_unit)
+    compile_guest(wheel_unit)
     compile_guest(boundary)
     for unit in title_units:
         compile_guest(unit)
@@ -1479,14 +2038,15 @@ elif _host_pgo == "use":
         raise SystemExit(f"[build_pmcs] PMCS_HOST_PGO=use requires {_pgo_data} (or .profraw files in {_pgo_raw_dir})")
     _pgo_data_sig = f"pgo-data:{_pgo_data.stat().st_size}:{_pgo_data.stat().st_mtime_ns}"
     print(f"[build_pmcs] PGO use enabled <- {_pgo_data}", flush=True)
-replacements = ["main","background_shaders","gfx/vulkan/pipeline_worker","gfx/vulkan/pipeline_demand","gfx/vulkan/shaders","threads","hle/coreinit_mem","hle/fs","hle/ax","gfx/vulkan/draw","gfx/vulkan/backend","gfx/vulkan/surfaces","gfx/vulkan/overlay_sdl","gfx/vulkan/present","overlay/overlay"]
+replacements = ["main","background_shaders","dynres","gfx/vulkan/pipeline_worker","gfx/vulkan/pipeline_demand","gfx/vulkan/shaders","threads","hle/coreinit_mem","hle/fs","hle/ax","gfx/vulkan/draw","gfx/vulkan/backend","gfx/vulkan/surfaces","gfx/vulkan/overlay_sdl","gfx/vulkan/present","overlay/overlay"]
 replacements += ["gx2/gx2_core","hle/system_stubs","gfx/vulkan/buffer_cache","gfx/renderer","report_header","remote_pad/remote_pad","platform/input_sdl","platform/thread_sampler","gfx/vulkan/record_worker","write_watch","gfx/vulkan/shader_compiler"]
 replacements.append("gfx/vulkan/record_mt")
 support_ui = ["mods/manager","mods/packages","mods/game_progress","mods/item_ring",
               "editor/demo_names","editor/model_import","editor/mcp"]
 if BUILD_NAME == "CNFE01":
     replacements.append("savestate")
-runtime = replacements + ["hle/color_splash","hle/pmcs_movie","pmcs_controls","pmcs_manual","pmcs_things","pmcs_shop","pmcs_events","pmcs_unpack","platform/pmcs_title",
+runtime = replacements + ["gfx/vulkan/pmcs_letters","gfx/vulkan/pmcs_hd_ui",
+    "hle/color_splash","hle/pmcs_movie","pmcs_controls","pmcs_manual","pmcs_things","pmcs_shop","pmcs_events","pmcs_qol","pmcs_drc_shapes","pmcs_expand","pmcs_menu_pad","pmcs_unpack","platform/pmcs_title",
                           "../third_party/cemu/Cafe/HW/Latte/LegacyShaderDecompiler/LatteDecompilerEmitGLSL",
                           "../third_party/cemu/Cafe/HW/Latte/LegacyShaderDecompiler/LatteDecompilerAnalyzer"]
 gui = ["tools/installer/gui/setup_gui.cpp","tools/installer/gui/console_setup_win.cpp",

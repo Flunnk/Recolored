@@ -1,5 +1,9 @@
 #ifdef PMCS_CNFP01
 #include "pmcs_pacing.h"
+#include "pmcs_qol.h"
+#include "pmcs_hd_ui.h"
+#include "pmcs_shadows.h"
+#include "overlay/overlay.h"
 #endif
 #include "../renderer.h"
 // Settings overlay on the SDL host (Vulkan-only builds: Windows, Linux, Android): hostui.h on top of
@@ -275,9 +279,21 @@ void graphics_changed() {
     // (fps60 is the mode, from before 120/240 fps; interpFps the interpolation's frame rate)
 #ifdef PMCS_CNFP01
     put("pmcsFrameMode", {"PMCS_FRAME_MODE"}, std::to_string(pmcs::frameMode.load()));
+    put("pmcsHdUi", {"PMCS_HD_UI"}, gfxvk::hd_ui::enabled.load() ? "1" : "0");
+    snprintf(res, sizeof res, "%g", gfxvk::pmcs_shadows::requested.load());
+    put("pmcsShadowScale", {"WWHD_SHADOW_SCALE"}, res);
     put("pmcsNativeFps", {"PMCS_NATIVE_FPS"}, std::to_string(pmcs::nativeFps.load()));
     put("pmcsOutputFps", {"WWHD_INTERP_FPS"}, std::to_string(pmcs::outputChoice.load()));
     put("pmcsFastBattleMenu", {"PMCS_FAST_BATTLE_MENU"}, pmcs::fastBattleMenu.load() ? "1" : "0");
+    put("pmcsQolUnusedCards", {"PMCS_QOL_UNUSED_CARDS"}, pmcs::qol::unusedCards.load() ? "1" : "0");
+    put("pmcsQolCardUpgrades", {"PMCS_QOL_CARD_UPGRADES"}, pmcs::qol::cardUpgrades.load() ? "1" : "0");
+    put("pmcsQolInstantText", {"PMCS_QOL_INSTANT_TEXT"}, pmcs::qol::instantText.load() ? "1" : "0");
+    put("pmcsQolIntroSkip", {"PMCS_QOL_INTRO_SKIP"}, pmcs::qol::introSkip.load() ? "1" : "0");
+    put("pmcsCheatNoKamek", {"PMCS_CHEAT_NO_KAMEK"}, pmcs::qol::cheatNoKamek.load() ? "1" : "0");
+    put("pmcsCheatFreeSpin", {"PMCS_CHEAT_FREE_SPIN"}, pmcs::qol::cheatFreeSpin.load() ? "1" : "0");
+    for (const auto& option : pmcs::qol::cardOptions)
+        put(option.key, {option.env}, option.value->load() ? "1" : "0");
+    put("pmcsCheatHammerScraps", {"PMCS_CHEAT_HAMMER_SCRAPS"}, std::to_string(pmcs::qol::cheatHammerScraps.load()));
 #else
     put("interpFps", {"WWHD_INTERP_FPS"}, std::to_string(interp::fps()));
 #endif
@@ -361,6 +377,11 @@ void load_saved_options() {
     if (saved("vibrance", {"WWHD_VIBRANCE"})) render::set_vibrance((float)num("vibrance"));
 #ifdef PMCS_CNFP01
     const char* envMode = getenv("PMCS_FRAME_MODE");
+    const char* hdUi = getenv("PMCS_HD_UI");
+    const char* shadowScale = getenv("WWHD_SHADOW_SCALE");
+    gfxvk::pmcs_shadows::requested = gfxvk::pmcs_shadows::valid_scale(
+        float(shadowScale ? atof(shadowScale) : v.count("pmcsShadowScale") ? num("pmcsShadowScale") : 1.0));
+    gfxvk::hd_ui::enabled = hdUi ? atoi(hdUi) != 0 : !v.count("pmcsHdUi") || num("pmcsHdUi") != 0;
     const char* envNative = getenv("PMCS_NATIVE_FPS");
     const char* forced = getenv("WWHD_INTERP_FPS");
     pmcs::frameMode = (envMode ? atoi(envMode) : (v.count("pmcsFrameMode") ? int(num("pmcsFrameMode")) : 0)) == 1 ? 1 : 0;
@@ -371,6 +392,23 @@ void load_saved_options() {
     const char* envFastMenu = getenv("PMCS_FAST_BATTLE_MENU");
     pmcs::fastBattleMenu = envFastMenu ? (atoi(envFastMenu) != 0) :
         (!v.count("pmcsFastBattleMenu") || num("pmcsFastBattleMenu") != 0);
+    auto load_qol_bool = [&](const char* key, const char* envName) {
+        const char* e = getenv(envName);
+        if (e && *e) return atoi(e) != 0;
+        return v.count(key) && num(key) != 0;
+    };
+    pmcs::qol::unusedCards = load_qol_bool("pmcsQolUnusedCards", "PMCS_QOL_UNUSED_CARDS");
+    pmcs::qol::cardUpgrades = load_qol_bool("pmcsQolCardUpgrades", "PMCS_QOL_CARD_UPGRADES");
+    pmcs::qol::instantText = load_qol_bool("pmcsQolInstantText", "PMCS_QOL_INSTANT_TEXT");
+    pmcs::qol::introSkip = load_qol_bool("pmcsQolIntroSkip", "PMCS_QOL_INTRO_SKIP");
+    pmcs::qol::cheatNoKamek = load_qol_bool("pmcsCheatNoKamek", "PMCS_CHEAT_NO_KAMEK");
+    pmcs::qol::cheatFreeSpin = load_qol_bool("pmcsCheatFreeSpin", "PMCS_CHEAT_FREE_SPIN");
+    for (const auto& option : pmcs::qol::cardOptions)
+        *option.value = load_qol_bool(option.key, option.env);
+    const char* envScraps = getenv("PMCS_CHEAT_HAMMER_SCRAPS");
+    pmcs::qol::cheatHammerScraps = pmcs::qol::valid_hammer_scraps(
+        (envScraps && *envScraps) ? atoi(envScraps) : (v.count("pmcsCheatHammerScraps") ? int(num("pmcsCheatHammerScraps")) : 1));
+    overlay::register_pmcs_qol_tab();
     interp::set_mode(0);
     framegen::set_chosen(false);
     if (pmcs::native_mode()) {

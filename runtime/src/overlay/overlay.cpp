@@ -1,5 +1,10 @@
 #ifdef PMCS_CNFP01
 #include "pmcs_pacing.h"
+#include "pmcs_qol.h"
+#include "pmcs_expand.h"
+#include "pmcs_menu_pad.h"
+#include "gfx/vulkan/pmcs_hd_ui.h"
+#include "gfx/vulkan/pmcs_shadows.h"
 #include "gfx/vulkan/pmcs_compatibility.h"
 #endif
 #include "../pmcs_controls.h"
@@ -1193,6 +1198,30 @@ void tab_graphics() {
         if (radio(names[i], std::fabs(cur - s) < 0.01f)) post_changed([s] { hostui::set_res_scale(s); });
     }
 
+#ifdef PMCS_CNFP01
+    bool hdUi;
+    if (check("HD interface", gfxvk::hd_ui::enabled.load(), &hdUi, !getenv("PMCS_HD_UI")))
+        post_changed([hdUi] { gfxvk::hd_ui::enabled = hdUi; });
+    help("Sharpens game text, counters, buttons, speech bubbles and menu icons at 2x texture resolution.\n"
+         "Textures are prepared in the background. Turn off to use the original artwork.");
+    if (getenv("PMCS_HD_UI")) note("Set by PMCS_HD_UI for this start.");
+
+    heading("Shadow resolution");
+    {
+        static const char* const labels[] = {"1x  (1024x1024)", "1.5x  (1536x1536)", "2x  (2048x2048)", "3x  (3072x3072)"};
+        const float current = gfxvk::pmcs_shadows::requested.load();
+        const bool forced = getenv("WWHD_SHADOW_SCALE") != nullptr;
+        for (size_t i = 0; i < std::size(gfxvk::pmcs_shadows::scales); ++i) {
+            if (i) ImGui::SameLine();
+            const float scale = gfxvk::pmcs_shadows::scales[i];
+            if (radio(labels[i], current == scale, !forced))
+                post_changed([scale] { gfxvk::pmcs_shadows::requested = scale; });
+        }
+        help("Sets the shadow map resolution independently of internal and dynamic resolution.\n"
+             "1x uses the original shadow maps. Higher settings use more GPU memory.");
+        if (forced) note("Set by WWHD_SHADOW_SCALE for this start.");
+    }
+#endif
     heading("Dynamic resolution");
     {
         static const float mins[] = {0.0f, 0.75f, 0.5f};
@@ -1212,12 +1241,32 @@ void tab_graphics() {
     }
 
     heading("Aspect ratio");
+#ifdef PMCS_CNFP01
+    {
+        static constexpr struct { aspect::Mode mode; const char* name; } kPmcsAspects[] = {
+            {aspect::kOriginal, "16:9 (Original)"},
+            {aspect::kWindow,   "Expand (Match window)"},
+            {aspect::k16x10,   "Expand (16:10)"},
+            {aspect::k21x9,    "Expand (21:9)"},
+        };
+        int am = aspect::mode();
+        for (int idx = 0; idx < 4; ++idx) {
+            if (idx) flow::next(flow::check(kPmcsAspects[idx].name));
+            const int m = int(kPmcsAspects[idx].mode);
+            if (radio(kPmcsAspects[idx].name, am == m))
+                post_changed([m] { aspect::set_mode(m); hostui::set("aspectMode", std::to_string(m)); });
+        }
+        help("16:9 keeps the original Wii U presentation. Expand widens the 3D camera, frustum culling,\n"
+             "and HUD layout for 16:10 (e.g. Steam Deck) and 21:9 ultrawide displays without stretching.");
+    }
+#else
     int am = aspect::mode();
     for (const auto i : aspect::kPresets) {
         if (i) flow::next(flow::check(aspect::mode_name(i)));
         if (radio(aspect::mode_name(i), am == i))
             post_changed([i] { aspect::set_mode(i); hostui::set("aspectMode", std::to_string(i)); });
     }
+#endif
 
 #if defined(WWHD_HAS_VULKAN) && defined(WWHD_HDR_OUTPUT)
     if(render::vulkan()) {
@@ -1835,17 +1884,24 @@ void tab_shortcuts() {
     {
         bool prompts = pmcs::battle_prompts_enabled();
         bool newPrompts = prompts;
-        if (check("Show button prompts (Battle & Pause)", prompts, &newPrompts))
+        if (check("Show button prompts (Battle, Pause & Cutout)", prompts, &newPrompts))
             hostui::post([newPrompts] { pmcs::set_battle_prompts_enabled(newPrompts); });
-        help("Shows controller button badges on the battle card screen and the Pause menu\n"
-             "(L/R tabs, B back/close, A/X/Y actions). Adapts automatically to Nintendo, Xbox, PlayStation,\n"
-             "GameCube, and Keyboard layouts.");
+        help("Shows controller button badges on the battle card screen, Pause menu, and Cutout\n"
+             "(L/R tabs, B back/close, A/X/Y actions, animated Right Stick). Adapts automatically to\n"
+             "Nintendo, Xbox, PlayStation, GameCube, and Keyboard/Mouse layouts.");
         bool talk = pmcs::battle_dialogue_enabled();
         bool newTalk = talk;
         if (check("Show enemy battle dialogue", talk, &newTalk))
             hostui::post([newTalk] { pmcs::set_battle_dialogue_enabled(newTalk); });
         help("Shows enemy speech bubbles next to the Opponents preview box while choosing, painting,\n"
              "or throwing battle cards in single-screen mode.");
+        bool assist = pmcs::cutout_assist_enabled();
+        bool newAssist = assist;
+        if (check("Cutout line assist (Right Stick)", assist, &newAssist))
+            hostui::post([newAssist] { pmcs::set_cutout_assist_enabled(newAssist); });
+        help("Optional lane assist (off by default) that gently guides Right Stick movement along\n"
+             "the dotted cutout line and its corners without holding any extra button. Mouse always\n"
+             "takes immediate priority.");
     }
     heading("Shortcuts");
     auto m = current();
@@ -2964,13 +3020,14 @@ void tab_audio() {
 // Quit Game asks first (quit_dialog.h); Quit then ends the game through the host (hostui::quit).
 bool g_test_quit = false;  // WWHD_TEST_OVERLAY=quit: choose Quit Game once the menu is up
 void quit_row(bool& open) {
+    bool restart = false;
 #ifdef __ANDROID__
     bool close = false;
     bool ask = quit::bottom_row(true, &close);
     if (close) open = false;
 #else
     (void)open;
-    bool ask = quit::bottom_row(false, nullptr);
+    bool ask = quit::bottom_row(false, nullptr, render::can_restart() ? &restart : nullptr);
 #endif
     if (ask) LOG("[quit] Settings > Quit Game: asking");
     auto request = g_quit_shortcut.load();
@@ -2996,6 +3053,13 @@ void quit_row(bool& open) {
         if (test == quitprompt::Answer::Cancel) forced = quit::Answer::Cancel;
     }
     const bool back = navigation_pressed(input_map::menu_input(input_map::kB));
+    if (ask) restart = false;
+    const auto restartAnswer = quit::dialog(restart, true, back, quit::Answer::None, true);
+    if (restartAnswer != quit::Answer::None) {
+        if (back) g_pad_b_used = true;
+        if (restartAnswer == quit::Answer::Quit) hostui::post([] { render::restart(); });
+        return;
+    }
     const auto answer = quit::dialog(ask, ss::in_gameplay(), back, forced);
     if (answer == quit::Answer::None) return;
     asked = -1;
@@ -3614,21 +3678,69 @@ void draw_battle_shoulder_badge(ImDrawList* draw, ImFont* font, ImVec2 center, f
     draw_centered_text(draw, font, fontSize, center, mul_alpha(IM_COL32_WHITE, alpha), label);
 }
 
+ImVec2 pmcs_to_screen(ImVec2 displaySize, float gx, float gy, float& outScale
+#ifdef PMCS_CNFP01
+                      , pmcs::expand::OverlayAnchor anchor = pmcs::expand::OverlayAnchor::Guest
+                      , bool pinTop = false
+#endif
+) {
+#ifdef PMCS_CNFP01
+    float mx = 0.0f, my = 0.0f, mw = 1.0f, mh = 1.0f;
+    if (gfx::main_picture(&mx, &my, &mw, &mh)) {
+        float sx = 0.0f, sy = 0.0f;
+        pmcs::expand::map_overlay_point(gx, gy,
+                                        mx * displaySize.x, my * displaySize.y,
+                                        mw * displaySize.x, mh * displaySize.y,
+                                        sx, sy, outScale, anchor, pinTop);
+        return ImVec2(sx, sy);
+    }
+#endif
+    outScale = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
+    return ImVec2(displaySize.x * 0.5f + (gx - 640.0f) * outScale,
+                  displaySize.y * 0.5f + (gy - 360.0f) * outScale);
+}
+
+#ifdef PMCS_CNFP01
+void draw_menu_pad_focus(ImDrawList* draw, ImVec2 displaySize, const pmcs::menupad::FocusHudState& mf) {
+    if (!mf.active) return;
+    float s = 1.0f;
+    const ImVec2 a = pmcs_to_screen(displaySize, mf.box.x0, mf.box.y0, s);
+    const ImVec2 b = pmcs_to_screen(displaySize, mf.box.x1, mf.box.y1, s);
+    const float w = b.x - a.x;
+    const float h = b.y - a.y;
+    const float arm = std::max(6.0f * s, std::min({w, h}) * 0.24f);
+    const float outerT = std::max(3.5f, 6.0f * s);
+    const float innerT = std::max(2.0f, 3.4f * s);
+    const ImU32 outerCol = IM_COL32(255, 138, 28, 255);
+    const ImU32 innerCol = IM_COL32(255, 255, 255, 255);
+    const ImVec2 corners[4][3] = {
+        {ImVec2(a.x, a.y + arm), ImVec2(a.x, a.y), ImVec2(a.x + arm, a.y)},
+        {ImVec2(b.x - arm, a.y), ImVec2(b.x, a.y), ImVec2(b.x, a.y + arm)},
+        {ImVec2(a.x, b.y - arm), ImVec2(a.x, b.y), ImVec2(a.x + arm, b.y)},
+        {ImVec2(b.x - arm, b.y), ImVec2(b.x, b.y), ImVec2(b.x, b.y - arm)},
+    };
+    for (const auto& c : corners) draw->AddPolyline(c, 3, outerCol, outerT, ImDrawFlags_None);
+    for (const auto& c : corners) draw->AddPolyline(c, 3, innerCol, innerT, ImDrawFlags_None);
+}
+#endif
+
 void draw_battle_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, const pmcs::BattleHudState& bs, float alpha) {
-    const float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
-    auto to_screen = [&](float gx, float gy) {
-        return ImVec2(displaySize.x * 0.5f + (gx - 640.0f) * s,
-                      displaySize.y * 0.5f + (gy - 360.0f) * s);
+    float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
+    pmcs_to_screen(displaySize, 640.0f, 360.0f, s);
+    using Anchor = pmcs::expand::OverlayAnchor;
+    auto to_screen = [&](float gx, float gy, Anchor anchor = Anchor::Guest) {
+        float tmp = s;
+        return pmcs_to_screen(displaySize, gx, gy, tmp, anchor, false);
     };
     const input_map::PromptStyle style = input_map::active_prompt_style();
 
     if (bs.substate != 2u) return;
     if (bs.opponentsOpen) {
-        draw_battle_face_badge(draw, font, to_screen(758.0f, 642.0f), s, 1, style, alpha);
+        draw_battle_face_badge(draw, font, to_screen(758.0f, 642.0f, Anchor::Center), s, 1, style, alpha);
         return;
     }
     if (bs.detailsOpen) {
-        draw_battle_face_badge(draw, font, to_screen(1216.0f, 676.0f), s, 1, style, alpha);
+        draw_battle_face_badge(draw, font, to_screen(1216.0f, 676.0f, Anchor::Right), s, 1, style, alpha);
         return;
     }
 
@@ -3639,49 +3751,59 @@ void draw_battle_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, con
     if (isSelect) {
         if (bs.selectedCount == 0u) {
             if ((bs.flags & 0x0001u) == 0u)
-                draw_battle_shoulder_badge(draw, font, to_screen(274.0f, 324.0f), s, input_map::kZL, style, alpha);
+                draw_battle_shoulder_badge(draw, font, to_screen(274.0f, 324.0f, Anchor::Left), s, input_map::kZL, style, alpha);
         } else {
-            draw_battle_face_badge(draw, font, to_screen(274.0f, 324.0f), s, 1, style, alpha);
-            draw_battle_shoulder_badge(draw, font, to_screen(824.0f, 62.0f), s, input_map::kR, style, alpha);
+            draw_battle_face_badge(draw, font, to_screen(274.0f, 324.0f, Anchor::Left), s, 1, style, alpha);
+            draw_battle_shoulder_badge(draw, font, to_screen(824.0f, 62.0f, Anchor::Center), s, input_map::kR, style, alpha);
         }
         if ((bs.flags & 0x10000u) == 0u)
-            draw_battle_shoulder_badge(draw, font, to_screen(1008.0f, 324.0f), s, input_map::kZR, style, alpha);
+            draw_battle_shoulder_badge(draw, font, to_screen(1008.0f, 324.0f, Anchor::Right), s, input_map::kZR, style, alpha);
         if ((bs.flags & 0x20000u) == 0u)
-            draw_battle_face_badge(draw, font, to_screen(272.0f, 652.0f), s, 3, style, alpha);
+            draw_battle_face_badge(draw, font, to_screen(272.0f, 652.0f, Anchor::Left), s, 3, style, alpha);
         if ((bs.flags & 0x08000u) == 0u)
-            draw_battle_face_badge(draw, font, to_screen(352.0f, 652.0f), s, 2, style, alpha);
+            draw_battle_face_badge(draw, font, to_screen(352.0f, 652.0f, Anchor::Center), s, 2, style, alpha);
         if (bs.focusCardValid) {
             const float ax = std::clamp(bs.focusCardX, 32.0f, 1248.0f);
             const float ay = std::clamp(bs.focusCardY - 102.0f, 380.0f, 610.0f);
-            draw_battle_face_badge(draw, font, to_screen(ax, ay), s, 0, style, alpha);
+            draw_battle_face_badge(draw, font, to_screen(ax, ay, Anchor::Guest), s, 0, style, alpha);
         }
     } else if (isPaint) {
-        draw_battle_face_badge(draw, font, to_screen(274.0f, 324.0f), s, 1, style, alpha);
+        draw_battle_face_badge(draw, font, to_screen(274.0f, 324.0f, Anchor::Left), s, 1, style, alpha);
         if ((bs.flags & 0x10000u) == 0u)
-            draw_battle_shoulder_badge(draw, font, to_screen(1008.0f, 324.0f), s, input_map::kZR, style, alpha);
-        draw_battle_face_badge(draw, font, to_screen(744.0f, 256.0f), s, 0, style, alpha);
-        draw_battle_shoulder_badge(draw, font, to_screen(876.0f, 562.0f), s, input_map::kR, style, alpha);
+            draw_battle_shoulder_badge(draw, font, to_screen(1008.0f, 324.0f, Anchor::Right), s, input_map::kZR, style, alpha);
+        draw_battle_face_badge(draw, font, to_screen(744.0f, 256.0f, Anchor::Center), s, 0, style, alpha);
+        draw_battle_shoulder_badge(draw, font, to_screen(876.0f, 562.0f, Anchor::Center), s, input_map::kR, style, alpha);
     } else if (isThrow) {
-        draw_battle_face_badge(draw, font, to_screen(274.0f, 324.0f), s, 1, style, alpha);
+        draw_battle_face_badge(draw, font, to_screen(274.0f, 324.0f, Anchor::Left), s, 1, style, alpha);
         if ((bs.flags & 0x10000u) == 0u)
-            draw_battle_shoulder_badge(draw, font, to_screen(1008.0f, 324.0f), s, input_map::kZR, style, alpha);
-        draw_battle_face_badge(draw, font, to_screen(612.0f, 344.0f), s, 0, style, alpha);
-        draw_centered_text(draw, font, std::max(11.0f, 18.0f * s), to_screen(642.0f, 344.0f), mul_alpha(IM_COL32_WHITE, alpha), "/");
-        draw_battle_shoulder_badge(draw, font, to_screen(672.0f, 344.0f), s, input_map::kR, style, alpha);
+            draw_battle_shoulder_badge(draw, font, to_screen(1008.0f, 324.0f, Anchor::Right), s, input_map::kZR, style, alpha);
+        draw_battle_face_badge(draw, font, to_screen(612.0f, 344.0f, Anchor::Center), s, 0, style, alpha);
+        draw_centered_text(draw, font, std::max(11.0f, 18.0f * s), to_screen(642.0f, 344.0f, Anchor::Center), mul_alpha(IM_COL32_WHITE, alpha), "/");
+        draw_battle_shoulder_badge(draw, font, to_screen(672.0f, 344.0f, Anchor::Center), s, input_map::kR, style, alpha);
     }
 }
 
 void draw_pause_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, const pmcs::PauseHudState& hud, bool drawBadges) {
     if (hud.modalOpen) return;
-    const float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
-    auto to_screen = [&](float gx, float gy) {
-        return ImVec2(displaySize.x * 0.5f + (gx - 640.0f) * s,
-                      displaySize.y * 0.5f + (gy - 360.0f) * s);
+    float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
+    pmcs_to_screen(displaySize, 640.0f, 360.0f, s);
+    using Anchor = pmcs::expand::OverlayAnchor;
+    auto to_screen = [&](float gx, float gy, Anchor anchor = Anchor::Guest, bool pinTop = false) {
+        float tmp = s;
+        return pmcs_to_screen(displaySize, gx, gy, tmp, anchor, pinTop);
     };
     const input_map::PromptStyle style = input_map::active_prompt_style();
 
     if (hud.tab == pmcs::PauseTab::Items && hud.itemsHasFocus) {
-        const ImVec2 center = to_screen(hud.itemX, hud.itemY);
+        float itemX = hud.itemX;
+        Anchor itemAnchor = Anchor::Guest;
+        if (pmcs::expand::drc_full_page() && pmcs::expand::wide() > 1.0001f) {
+            const float more = 640.0f * (pmcs::expand::wide() - 1.0f);
+            const float share = ((hud.itemX - 640.0f) < 72.0f) ? (-1.0f / 6.0f) : (1.0f / 6.0f);
+            itemX += share * more;
+            itemAnchor = Anchor::Center;
+        }
+        const ImVec2 center = to_screen(itemX, hud.itemY, itemAnchor);
         const ImVec2 a(center.x - hud.itemW * 0.5f * s, center.y - hud.itemH * 0.5f * s);
         const ImVec2 b(center.x + hud.itemW * 0.5f * s, center.y + hud.itemH * 0.5f * s);
         draw->AddRect(a, b, IM_COL32(70, 32, 5, 220), 12.0f * s, 9.0f * s);
@@ -3692,42 +3814,51 @@ void draw_pause_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, cons
 
     if (!hud.detailsOpen) {
         if (!(hud.tabDisabled & 0x10u))
-            draw_battle_face_badge(draw, font, to_screen(106.0f, 94.0f), s, 1, style, 1.0f);
+            draw_battle_face_badge(draw, font, to_screen(106.0f, 94.0f, Anchor::Left, true), s, 1, style, 1.0f);
         if ((hud.tabDisabled & 0x0Fu) != 0x0Fu) {
-            draw_battle_shoulder_badge(draw, font, to_screen(162.0f, 86.0f), s, input_map::kL, style, 1.0f);
-            draw_battle_shoulder_badge(draw, font, to_screen(1248.0f, 86.0f), s, input_map::kR, style, 1.0f);
+            draw_battle_shoulder_badge(draw, font, to_screen(162.0f, 86.0f, Anchor::Left, true), s, input_map::kL, style, 1.0f);
+            draw_battle_shoulder_badge(draw, font, to_screen(1248.0f, 86.0f, Anchor::Right, true), s, input_map::kR, style, 1.0f);
         }
     }
 
     if (hud.tab == pmcs::PauseTab::Cards) {
         if (!hud.detailsOpen) {
             if (hud.canSort)
-                draw_battle_face_badge(draw, font, to_screen(274.0f, 654.0f), s, 3, style, 1.0f);
+                draw_battle_face_badge(draw, font, to_screen(274.0f, 654.0f, Anchor::Left), s, 3, style, 1.0f);
             if (hud.canDetails)
-                draw_battle_face_badge(draw, font, to_screen(356.0f, 654.0f), s, 2, style, 1.0f);
+                draw_battle_face_badge(draw, font, to_screen(356.0f, 654.0f, Anchor::Center), s, 2, style, 1.0f);
             if (hud.canTrash)
-                draw_battle_face_badge(draw, font, to_screen(1168.0f, 252.0f), s, 0, style, 1.0f);
+                draw_battle_face_badge(draw, font, to_screen(1168.0f, 252.0f, Anchor::Right, true), s, 0, style, 1.0f);
         } else {
-            draw_battle_face_badge(draw, font, to_screen(1214.0f, 672.0f), s, 1, style, 1.0f);
+            draw_battle_face_badge(draw, font, to_screen(1214.0f, 672.0f, Anchor::Right), s, 1, style, 1.0f);
         }
     } else if (hud.tab == pmcs::PauseTab::Items) {
         if (hud.itemsSubTab == 0u)
-            draw_battle_face_badge(draw, font, to_screen(114.0f, 602.0f), s, 3, style, 1.0f);
+            draw_battle_face_badge(draw, font, to_screen(114.0f, 602.0f, Anchor::Left), s, 3, style, 1.0f);
         else
-            draw_battle_face_badge(draw, font, to_screen(114.0f, 366.0f), s, 3, style, 1.0f);
+            draw_battle_face_badge(draw, font, to_screen(114.0f, 366.0f, Anchor::Left), s, 3, style, 1.0f);
         if (hud.itemsHasFocus && hud.itemsCanInspect) {
+            float itemX = hud.itemX;
+            Anchor itemAnchor = Anchor::Guest;
+            if (pmcs::expand::drc_full_page() && pmcs::expand::wide() > 1.0001f) {
+                const float more = 640.0f * (pmcs::expand::wide() - 1.0f);
+                const float share = ((hud.itemX - 640.0f) < 72.0f) ? (-1.0f / 6.0f) : (1.0f / 6.0f);
+                itemX += share * more;
+                itemAnchor = Anchor::Center;
+            }
             draw_battle_face_badge(draw, font,
-                                   to_screen(hud.itemX + hud.itemW * 0.5f - 12.0f, hud.itemY - hud.itemH * 0.5f + 8.0f),
+                                   to_screen(itemX + hud.itemW * 0.5f - 12.0f, hud.itemY - hud.itemH * 0.5f + 8.0f, itemAnchor),
                                    s, 0, style, 1.0f);
         }
     }
 }
 
 void draw_card_shop_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, const pmcs::CardShopHudState& cs) {
-    const float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
+    float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
+    pmcs_to_screen(displaySize, 640.0f, 360.0f, s);
     auto to_screen = [&](float gx, float gy) {
-        return ImVec2(displaySize.x * 0.5f + (gx - 640.0f) * s,
-                      displaySize.y * 0.5f + (gy - 360.0f) * s);
+        float tmp = s;
+        return pmcs_to_screen(displaySize, gx, gy, tmp);
     };
     const input_map::PromptStyle style = input_map::active_prompt_style();
 
@@ -3766,12 +3897,155 @@ void draw_card_shop_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, 
     }
 }
 
+void draw_cutout_prompt(ImDrawList* draw, ImFont* font, ImVec2 displaySize,
+                        const pmcs::CutoutHudState& cs, double t, float alpha) {
+    float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
+    pmcs_to_screen(displaySize, 640.0f, 360.0f, s);
+    auto to_screen = [&](float gx, float gy) {
+        float tmp = s;
+        return pmcs_to_screen(displaySize, gx, gy, tmp);
+    };
+    const input_map::PromptStyle style = input_map::active_prompt_style();
+
+    float a = alpha * (cs.tracing ? 0.65f : 1.0f);
+    if (cs.scissorsX > 1030.0f && cs.scissorsY > 490.0f) a *= 0.45f;
+    if (a <= 0.01f) return;
+
+    const ImVec2 center = to_screen(1162.0f, 610.0f);
+    const float hw = 54.0f * s;
+    const float hh = 52.0f * s;
+    const float rnd = 14.0f * s;
+    const ImVec2 shadowOff(2.0f * s, 3.0f * s);
+
+    // Card backdrop matching battle/pause prompt badges.
+    draw->AddRectFilled(ImVec2(center.x - hw + shadowOff.x, center.y - hh + shadowOff.y),
+                        ImVec2(center.x + hw + shadowOff.x, center.y + hh + shadowOff.y),
+                        mul_alpha(IM_COL32(0, 0, 0, 125), a), rnd);
+    draw->AddRectFilled(ImVec2(center.x - hw, center.y - hh),
+                        ImVec2(center.x + hw, center.y + hh),
+                        mul_alpha(IM_COL32(22, 26, 34, 215), a), rnd);
+    draw->AddRect(ImVec2(center.x - hw, center.y - hh),
+                  ImVec2(center.x + hw, center.y + hh),
+                  mul_alpha(IM_COL32(238, 242, 248, 200), a), rnd, std::max(1.4f, 2.0f * s));
+
+    const float angle = float(t * 2.6);
+
+    if (style.face == input_map::FaceStyle::kKeyboard) {
+        // Subtle dashed drag ring + stylized mouse with highlighted left button.
+        const float ringR = 16.0f * s;
+        constexpr int kDots = 12;
+        for (int i = 0; i < kDots; ++i) {
+            const float ang = float(i) * (6.2831853f / float(kDots));
+            draw->AddCircleFilled(ImVec2(center.x + std::cos(ang) * ringR, center.y + std::sin(ang) * ringR),
+                                  1.6f * s, mul_alpha(IM_COL32(255, 214, 72, 165), a), 8);
+        }
+        const ImVec2 mc(center.x + std::cos(angle) * (9.0f * s), center.y + std::sin(angle) * (9.0f * s));
+        const float mw = 18.0f * s;
+        const float mh = 27.0f * s;
+        const float mr = 9.0f * s;
+        const ImVec2 mMin(mc.x - mw, mc.y - mh);
+        const ImVec2 mMax(mc.x + mw, mc.y + mh);
+        draw->AddRectFilled(ImVec2(mMin.x + 1.5f * s, mMin.y + 2.0f * s),
+                            ImVec2(mMax.x + 1.5f * s, mMax.y + 2.0f * s),
+                            mul_alpha(IM_COL32(0, 0, 0, 110), a), mr);
+        draw->AddRectFilled(mMin, mMax, mul_alpha(IM_COL32(42, 47, 58, 248), a), mr);
+        // Highlighted left mouse button (click & drag).
+        draw->AddRectFilled(mMin, ImVec2(mc.x, mc.y - 3.0f * s),
+                            mul_alpha(IM_COL32(255, 214, 72, 230), a), mr, ImDrawFlags_RoundCornersTopLeft);
+        draw->AddLine(ImVec2(mc.x, mMin.y + 2.0f * s), ImVec2(mc.x, mc.y - 3.0f * s),
+                      mul_alpha(IM_COL32(22, 26, 34, 240), a), std::max(1.2f, 1.8f * s));
+        draw->AddLine(ImVec2(mMin.x + 1.5f * s, mc.y - 3.0f * s), ImVec2(mMax.x - 1.5f * s, mc.y - 3.0f * s),
+                      mul_alpha(IM_COL32(22, 26, 34, 240), a), std::max(1.2f, 1.8f * s));
+        draw->AddRect(mMin, mMax, mul_alpha(IM_COL32(238, 242, 248, 245), a), mr, std::max(1.4f, 2.0f * s));
+        // Scroll wheel nub.
+        draw->AddRectFilled(ImVec2(mc.x - 1.8f * s, mMin.y + 6.5f * s),
+                            ImVec2(mc.x + 1.8f * s, mMin.y + 14.5f * s),
+                            mul_alpha(IM_COL32(22, 26, 34, 240), a), 1.5f * s);
+        return;
+    }
+
+    // Controller right-stick indicator: recessed socket + directional chevrons + animated/live cap.
+    const float socketR = 26.0f * s;
+    draw->AddCircleFilled(center, socketR, mul_alpha(IM_COL32(12, 14, 20, 235), a), 36);
+    draw->AddCircle(center, socketR, mul_alpha(IM_COL32(165, 176, 196, 165), a), 36, std::max(1.2f, 1.8f * s));
+
+    const float liveMag = std::hypot(cs.stickX, cs.stickY);
+    const bool liveActive = (liveMag > 0.18f);
+    const float dx = liveActive ? std::clamp(cs.stickX, -1.0f, 1.0f) : std::cos(angle) * 0.78f;
+    const float dy = liveActive ? std::clamp(-cs.stickY, -1.0f, 1.0f) : std::sin(angle) * 0.78f;
+
+    if (!liveActive) {
+        const float orbitR = socketR * 0.56f;
+        constexpr int kDots = 16;
+        for (int i = 0; i < kDots; ++i) {
+            const float ang = float(i) * (6.2831853f / float(kDots));
+            draw->AddCircleFilled(ImVec2(center.x + std::cos(ang) * orbitR, center.y + std::sin(ang) * orbitR),
+                                  1.35f * s, mul_alpha(IM_COL32(255, 214, 72, 140), a), 8);
+        }
+    }
+
+    // 4 directional chevrons around the socket.
+    const float chevDist = socketR + 9.0f * s;
+    const float chevH = 5.2f * s;
+    const float chevW = 5.0f * s;
+    struct Dir { float x, y, align; };
+    const Dir dirs[4] = {
+        { 0.0f, -1.0f, -dy },
+        { 0.0f,  1.0f,  dy },
+        {-1.0f,  0.0f, -dx },
+        { 1.0f,  0.0f,  dx },
+    };
+    for (const Dir& d : dirs) {
+        const bool lit = d.align > 0.35f;
+        const ImU32 col = lit ? mul_alpha(IM_COL32(255, 214, 72, 255), a)
+                              : mul_alpha(IM_COL32(180, 190, 208, 130), a);
+        const ImVec2 tip(center.x + d.x * (chevDist + chevH * 0.5f),
+                         center.y + d.y * (chevDist + chevH * 0.5f));
+        const ImVec2 base(center.x + d.x * (chevDist - chevH * 0.5f),
+                          center.y + d.y * (chevDist - chevH * 0.5f));
+        const ImVec2 p1(base.x - d.y * chevW, base.y + d.x * chevW);
+        const ImVec2 p2(base.x + d.y * chevW, base.y - d.x * chevW);
+        draw->AddTriangleFilled(tip, p1, p2, col);
+    }
+
+    // Moving thumbstick cap.
+    const ImVec2 capC(center.x + dx * (socketR * 0.44f), center.y + dy * (socketR * 0.44f));
+    const float capR = 15.5f * s;
+    ImU32 capFill = IM_COL32(46, 52, 62, 250);
+    ImU32 capRim = IM_COL32(238, 242, 248, 250);
+    ImU32 labelCol = IM_COL32_WHITE;
+    const char* label = "R";
+
+    if (style.face == input_map::FaceStyle::kGameCube) {
+        capFill = IM_COL32(236, 196, 48, 248);
+        capRim = IM_COL32(92, 68, 12, 240);
+        labelCol = IM_COL32(34, 28, 12, 255);
+        label = "C";
+    } else if (style.face == input_map::FaceStyle::kXbox) {
+        capFill = IM_COL32(46, 52, 62, 250);
+        capRim = IM_COL32(245, 248, 255, 255);
+        label = "RS";
+    } else if (style.face == input_map::FaceStyle::kPlayStation) {
+        capFill = IM_COL32(42, 48, 60, 250);
+        capRim = IM_COL32(130, 182, 250, 255);
+        label = "R";
+    }
+
+    draw->AddCircleFilled(ImVec2(capC.x + 1.2f * s, capC.y + 1.8f * s), capR + 0.5f * s,
+                          mul_alpha(IM_COL32(0, 0, 0, 120), a), 32);
+    draw->AddCircleFilled(capC, capR, mul_alpha(capFill, a), 32);
+    draw->AddCircle(capC, capR, mul_alpha(capRim, a), 32, std::max(1.5f, 2.2f * s));
+    draw_centered_text(draw, font, std::max(10.0f, 14.5f * s), capC, mul_alpha(labelCol, a), label);
+}
+
 void draw_battle_dialogue(ImDrawList* draw, ImFont* font, ImVec2 displaySize, const std::string& text) {
     if (text.empty()) return;
-    const float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
-    auto to_screen = [&](float gx, float gy) {
-        return ImVec2(displaySize.x * 0.5f + (gx - 640.0f) * s,
-                      displaySize.y * 0.5f + (gy - 360.0f) * s);
+    float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
+    pmcs_to_screen(displaySize, 640.0f, 360.0f, s);
+    using Anchor = pmcs::expand::OverlayAnchor;
+    auto to_screen = [&](float gx, float gy, Anchor anchor = Anchor::Guest) {
+        float tmp = s;
+        return pmcs_to_screen(displaySize, gx, gy, tmp, anchor, false);
     };
 
     const float fontSize = std::clamp(20.0f * s, 13.0f, 34.0f);
@@ -3782,7 +4056,7 @@ void draw_battle_dialogue(ImDrawList* draw, ImFont* font, ImVec2 displaySize, co
 
     const float bw = std::max(110.0f * s, tsz.x + padX * 2.0f);
     const float bh = std::max(44.0f * s, tsz.y + padY * 2.0f);
-    const float rightScreenX = to_screen(976.0f, 0.0f).x;
+    const float rightScreenX = to_screen(976.0f, 0.0f, Anchor::Right).x;
     const float minTopY = to_screen(0.0f, 106.0f).y;
     const float maxBotY = to_screen(0.0f, 384.0f).y;
     const float targetCenterY = to_screen(0.0f, 218.0f).y;
@@ -3795,7 +4069,7 @@ void draw_battle_dialogue(ImDrawList* draw, ImFont* font, ImVec2 displaySize, co
     const ImVec2 b(rightScreenX, topY + bh);
     const float rnd = 12.0f * s;
     const float tailBaseY = std::clamp(to_screen(0.0f, 232.0f).y, a.y + rnd + 6.0f * s, b.y - rnd - 6.0f * s);
-    const ImVec2 tailTip(to_screen(992.0f, 232.0f).x, tailBaseY);
+    const ImVec2 tailTip(to_screen(992.0f, 232.0f, Anchor::Right).x, tailBaseY);
     const ImVec2 tailTop(b.x - 1.5f * s, tailBaseY - 7.5f * s);
     const ImVec2 tailBot(b.x - 1.5f * s, tailBaseY + 7.5f * s);
 
@@ -3850,8 +4124,14 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
         // the saved dynamic resolution (WWHD_DYNRES_MIN wins)
         if (!dynres::min_from_env() && hostui::get("dynResMin", v)) dynres::set_min(strtof(v.c_str(), nullptr));
         if (!getenv("WWHD_ASPECT") && hostui::get("aspectMode", v)) {
-            const int m = atoi(v.c_str());
+            int m = atoi(v.c_str());
+#ifdef PMCS_CNFP01
+            if (m != aspect::kOriginal && m != aspect::kWindow && m != aspect::k16x10 && m != aspect::k21x9)
+                m = aspect::kOriginal;
+            aspect::set_mode(m);
+#else
             if (aspect::is_preset(m)) aspect::set_mode(m);
+#endif
         }
         if (!getenv("WWHD_HUD_ASPECT") && hostui::get("hudAspectMode", v)) {
             const int m = atoi(v.c_str());
@@ -4017,6 +4297,16 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
                                   (showPromptsPref || (pauseHud.tab == pmcs::PauseTab::Items && pauseHud.itemsHasFocus));
     pmcs::CardShopHudState cardShopHud{};
     const bool showCardShop = !open && !text && !showPauseOverlay && showPromptsPref && pmcs::card_shop_hud_state(cardShopHud);
+    pmcs::CutoutHudState cutoutHud{};
+    const bool showCutoutPrompt = !open && !text && !showPauseOverlay && showPromptsPref && pmcs::cutout_hud_state(cutoutHud);
+    static double cutoutStartAt = -1.0;
+    float cutoutPromptAlpha = 0.0f;
+    if (showCutoutPrompt) {
+        if (cutoutStartAt < 0.0) cutoutStartAt = t;
+        cutoutPromptAlpha = float(std::clamp((t - cutoutStartAt) / 0.18, 0.0, 1.0));
+    } else {
+        cutoutStartAt = -1.0;
+    }
     static uint32_t lastBattleEpoch = 0;
     static double introReadyAt = 0.0;
     float battlePromptAlpha = 0.0f;
@@ -4035,7 +4325,13 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     }
     std::string battleTalk;
     const bool showBattleTalk = !open && !text && pmcs::battle_dialogue(battleTalk);
-    if (!showShop && !showBattlePrompts && !showPauseOverlay && !showCardShop && !showBattleTalk && !open && !perf && !text && toast.empty() && !guesthud::active() && !file_select_quit::visible() && !mods_busy && !stereoPointer && drawn_layers.empty()) {
+#ifdef PMCS_CNFP01
+    pmcs::menupad::FocusHudState menuFocus{};
+    const bool showMenuFocus = !open && !text && pmcs::menupad::focus_hud_state(menuFocus);
+#else
+    constexpr bool showMenuFocus = false;
+#endif
+    if (!showShop && !showBattlePrompts && !showPauseOverlay && !showCardShop && !showCutoutPrompt && !showBattleTalk && !showMenuFocus && !open && !perf && !text && toast.empty() && !guesthud::active() && !file_select_quit::visible() && !mods_busy && !stereoPointer && drawn_layers.empty()) {
         if (U.init) {  // forget events and pressed keys while nothing is shown
             std::lock_guard<std::mutex> lk(g_mu);
             g_events.clear();
@@ -4168,14 +4464,19 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
         last = std::move(now);
     }
     if (showShop) {
-        const float scale = std::min(io.DisplaySize.x / 1280.f, io.DisplaySize.y / 720.f);
-        ImVec2 center(io.DisplaySize.x*.5f+(shopX-640)*scale,io.DisplaySize.y*.5f+(shopY-360)*scale);
+        float scale = 1.0f;
+        ImVec2 center = pmcs_to_screen(io.DisplaySize, shopX, shopY, scale);
         ImVec2 a(center.x-shopWidth*.5f*scale,center.y-shopHeight*.5f*scale);
         ImVec2 b(center.x+shopWidth*.5f*scale,center.y+shopHeight*.5f*scale);
         auto draw=ImGui::GetForegroundDrawList();
         draw->AddRect(a,b,IM_COL32(70,32,5,220),12*scale,9*scale);
         draw->AddRect(a,b,IM_COL32(255,135,12,255),12*scale,6*scale);
     }
+#ifdef PMCS_CNFP01
+    if (showMenuFocus) {
+        draw_menu_pad_focus(ImGui::GetForegroundDrawList(), io.DisplaySize, menuFocus);
+    }
+#endif
     if (showBattleTalk) {
         draw_battle_dialogue(ImGui::GetForegroundDrawList(), ImGui::GetFont(), io.DisplaySize, battleTalk);
     }
@@ -4187,6 +4488,9 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     }
     if (showCardShop) {
         draw_card_shop_prompts(ImGui::GetForegroundDrawList(), ImGui::GetFont(), io.DisplaySize, cardShopHud);
+    }
+    if (showCutoutPrompt && cutoutPromptAlpha > 0.01f) {
+        draw_cutout_prompt(ImGui::GetForegroundDrawList(), ImGui::GetFont(), io.DisplaySize, cutoutHud, t, cutoutPromptAlpha);
     }
     ImGui::Render();
     overlay_trace::state();
@@ -4216,5 +4520,92 @@ void linearize_colors(ImDrawData* d,bool fresh_copy) {
 
 // WWHD_TEST_PAD's controller inputs now (see test_pad), for the hosts' WWHD_TEST_PAD_GAME
 void test_pad_values(float* v) { test_pad(v); }
+
+#ifdef PMCS_CNFP01
+static void tab_qol() {
+    bool v = false;
+    heading("Quality of Life");
+    note("Optional improvements ported from Paint Splash (MPL-2.0). Disabled by default.");
+
+    const bool unusedFixed = getenv("PMCS_QOL_UNUSED_CARDS") != nullptr;
+    if (check("Recover unused battle cards", pmcs::qol::unusedCards.load(), &v, !unusedFixed))
+        post_changed([v] { pmcs::qol::unusedCards = v; });
+    help("Returns cards chosen during a turn that were not thrown before the battle ended,\n"
+         "and refunds any partial paint applied to them.");
+    if (unusedFixed) note("Set by PMCS_QOL_UNUSED_CARDS for this start.");
+
+    const bool upgradeFixed = getenv("PMCS_QOL_CARD_UPGRADES") != nullptr;
+    if (check("Smart card swap when deck is full (99 cards)", pmcs::qol::cardUpgrades.load(), &v, !upgradeFixed))
+        post_changed([v] { pmcs::qol::cardUpgrades = v; });
+    help("When picking up or buying a stronger card with 99 cards in your deck, offers to\n"
+         "trade in a weaker card of the same family for coins (localized, including Spanish).");
+    if (upgradeFixed) note("Set by PMCS_QOL_CARD_UPGRADES for this start.");
+
+    const bool textFixed = getenv("PMCS_QOL_INSTANT_TEXT") != nullptr;
+    if (check("Instant dialogue text", pmcs::qol::instantText.load(), &v, !textFixed))
+        post_changed([v] { pmcs::qol::instantText = v; });
+    help("Displays dialogue text instantly instead of letter by letter.\n"
+         "Songs, dances and ending scenes keep original timing for audio sync.");
+    if (textFixed) note("Set by PMCS_QOL_INSTANT_TEXT for this start.");
+
+    const bool introFixed = getenv("PMCS_QOL_INTRO_SKIP") != nullptr;
+    if (check("Skip intro movie", pmcs::qol::introSkip.load(), &v, !introFixed))
+        post_changed([v] { pmcs::qol::introSkip = v; });
+    help("Skips the opening cinematic with a clean audio fade.");
+    if (introFixed) note("Set by PMCS_QOL_INTRO_SKIP for this start.");
+
+    const bool fastMenuFixed = getenv("PMCS_FAST_BATTLE_MENU") != nullptr;
+    if (check("Fast battle card menu (QoL)", pmcs::fastBattleMenu.load(), &v, !fastMenuFixed))
+        post_changed([v] { pmcs::fastBattleMenu = v; });
+    help("Speeds up battle card-menu panels and tray transitions (~2.5x) at all framerates.");
+    if (fastMenuFixed) note("Set by PMCS_FAST_BATTLE_MENU for this start.");
+
+    ImGui::Spacing();
+    heading("Cheats (optional)");
+    note("All cheats are OFF by default for original gameplay.");
+
+    const bool kamekFixed = getenv("PMCS_CHEAT_NO_KAMEK") != nullptr;
+    if (check("Disable Kamek ambushes", pmcs::qol::cheatNoKamek.load(), &v, !kamekFixed))
+        post_changed([v] { pmcs::qol::cheatNoKamek = v; });
+    help("Prevents Kamek from appearing to alter your battle cards.");
+    if (kamekFixed) note("Set by PMCS_CHEAT_NO_KAMEK for this start.");
+
+    const bool spinFixed = getenv("PMCS_CHEAT_FREE_SPIN") != nullptr;
+    if (check("Free Battle Spin", pmcs::qol::cheatFreeSpin.load(), &v, !spinFixed))
+        post_changed([v] { pmcs::qol::cheatFreeSpin = v; });
+    help("Sets the coin cost of Battle Spin (and its slow/faces options) to 0.");
+    if (spinFixed) note("Set by PMCS_CHEAT_FREE_SPIN for this start.");
+
+    ImGui::Spacing();
+    for (const auto& option : pmcs::qol::cardOptions) {
+        const bool fixed = getenv(option.env) != nullptr;
+        if (check(option.label, option.value->load(), &v, !fixed))
+            post_changed([value = option.value, v] { *value = v; });
+        help(option.description);
+        if (fixed) note("Set by %s for this start.", option.env);
+    }
+    ImGui::Spacing();
+    const bool scrapsFixed = getenv("PMCS_CHEAT_HAMMER_SCRAPS") != nullptr;
+    ImGui::TextUnformatted("Hammer scraps multiplier:");
+    const int curScraps = pmcs::qol::cheatHammerScraps.load();
+    for (int m : {1, 2, 5, 10}) {
+        if (m != 1) ImGui::SameLine();
+        char label[24];
+        if (m == 1) snprintf(label, sizeof label, "1x (Original)");
+        else snprintf(label, sizeof label, "%dx", m);
+        if (radio(label, curScraps == m, !scrapsFixed))
+            post_changed([m] { pmcs::qol::cheatHammerScraps = m; });
+    }
+    help("Multiplies hammer scraps collected to level up max paint capacity.");
+    if (scrapsFixed) note("Set by PMCS_CHEAT_HAMMER_SCRAPS for this start.");
+}
+
+void register_pmcs_qol_tab() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        ext::add_tab(ext::Tab{"qol", "QoL", [] { tab_qol(); }, nullptr, nullptr}, "controls");
+    });
+}
+#endif
 
 }  // namespace overlay

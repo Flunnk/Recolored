@@ -118,4 +118,7 @@ void linearize_colors(ImDrawData* d,bool fresh_copy=false);
 
 // debug: the controller inputs WWHD_TEST_PAD holds this TV frame (input_map::kPadCount values, max-merged into v)
 void test_pad_values(float* v);
+#ifdef PMCS_CNFP01
+void register_pmcs_qol_tab();
+#endif
 }  // namespace overlay

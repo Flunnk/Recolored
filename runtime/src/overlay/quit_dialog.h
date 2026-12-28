@@ -18,14 +18,21 @@ constexpr const char* kCancel = "Cancel##quit_game";
 // The Settings window's bottom row (the page above ends one row higher): Quit Game at the right; with
 // close (Android: no window close button there) a wide Close Settings before it. Returns true when
 // Quit Game was chosen; *close is set when Close Settings was.
-inline bool bottom_row(bool with_close, bool* close) {
+inline bool bottom_row(bool with_close, bool* close, bool* restart = nullptr) {
     const ImGuiStyle& st = ImGui::GetStyle();
     const float w = ImGui::CalcTextSize(kButton).x + st.FramePadding.x * 2 + ImGui::GetFontSize() * 2;
     if (with_close) {
         if (ImGui::Button("Close Settings", ImVec2(-(w + st.ItemSpacing.x), 0)) && close) *close = true;
         ImGui::SameLine();
     } else {
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - w);
+        const float rw = ImGui::CalcTextSize("Restart Game").x + st.FramePadding.x * 2 + ImGui::GetFontSize() * 2;
+        float gap = ImGui::GetContentRegionAvail().x - w;
+        if (restart) gap -= rw + st.ItemSpacing.x;
+        if (gap > 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + gap);
+        if (restart) {
+            *restart = ImGui::Button("Restart Game", ImVec2(rw, 0));
+            ImGui::SameLine();
+        }
     }
     return ImGui::Button(kButton, ImVec2(w, 0));
 }
@@ -33,10 +40,11 @@ inline bool bottom_row(bool with_close, bool* close) {
 // The confirmation. open: Quit Game was chosen this frame. in_game: a save file is being played (then it
 // says that unsaved progress is lost). controller_back: B this frame (answers Cancel, as Esc does).
 // forced: a test run's answer (WWHD_TEST_QUIT_ANSWER), given once the dialog is up.
-inline Answer dialog(bool open, bool in_game, bool controller_back, Answer forced = Answer::None) {
-    if (!popup::begin(quitprompt::kTitle, open)) return Answer::None;
+inline Answer dialog(bool open, bool in_game, bool controller_back, Answer forced = Answer::None, bool restart = false) {
+    if (!popup::begin(restart ? "Restart the game?" : quitprompt::kTitle, open)) return Answer::None;
     ImGui::PushTextWrapPos(popup::wrap_pos(26));
-    if (in_game) ImGui::TextWrapped("%s", quitprompt::kProgressLost);
+    if (restart) ImGui::TextWrapped("The game will return to the title screen. Unsaved progress will be lost.");
+    else if (in_game) ImGui::TextWrapped("%s", quitprompt::kProgressLost);
     else ImGui::TextWrapped("The game closes.");
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
@@ -47,7 +55,7 @@ inline Answer dialog(bool open, bool in_game, bool controller_back, Answer force
     if (ImGui::Button(kCancel, size)) answer = Answer::Cancel;
     ImGui::SetItemDefaultFocus();
     ImGui::SameLine();
-    if (ImGui::Button(kQuit, size)) answer = Answer::Quit;
+    if (ImGui::Button(restart ? "Restart##restart_game" : kQuit, size)) answer = Answer::Quit;
     if (popup::dismissed(controller_back)) answer = Answer::Cancel;  // the X, a tap outside, Esc or B
     if (answer == Answer::None) answer = forced;
     if (answer != Answer::None) ImGui::CloseCurrentPopup();

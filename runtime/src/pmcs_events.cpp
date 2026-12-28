@@ -152,16 +152,23 @@ extern "C" void pmcs_item(Cpu* c, unsigned item) {
         flights[item]={float(ldf32(params+12)),float(ldf32(params+16)),float(ldf32(params+20)),
                        data,nowMs,false,true,lanes[rewardLane++%std::size(lanes)]};
     } else if (id.starts_with("PNL_") && std::isfinite(speed)) {
-        adjusted=std::copysign(std::max(.32f,std::abs(speed)*2.2f),speed);
-        stf32(item+0x350,adjusted);
-        Cpu move=*c;
-        move.r[1]-=0x60;
-        move.r[3]=item+0x288;
-        move.r[4]=item+0x290;
-        move.f[1].ps0=std::copysign(.25f,speed);
-        move.f[2].ps0=ldf32(item+0x354);
+        const auto launch = pmcs::block_card_launch(speed);
+        adjusted = launch.speed;
+        stf32(item + 0x350, launch.speed);
+        float angle = ldf32(item + 0x354);
+        if (launch.flipAngle && std::isfinite(angle)) {
+            angle = std::fmod(angle + 180.0f, 360.0f);
+            if (angle < 0.0f) angle += 360.0f;
+            stf32(item + 0x354, angle);
+        }
+        Cpu move = *c;
+        move.r[1] -= 0x60;
+        move.r[3] = item + 0x288;
+        move.r[4] = item + 0x290;
+        move.f[1].ps0 = launch.nudge;
+        move.f[2].ps0 = ldf32(item + 0x354);
         PMCS_FN_PROJ_XZ(&move);
-        flights[item]={float(ldf32(params+12)),float(ldf32(params+16)),float(ldf32(params+20)),data,nowMs};
+        flights[item] = {float(ldf32(params + 12)), float(ldf32(params + 16)), float(ldf32(params + 20)), data, nowMs};
     }
     LOG("[Block] %s | Position %.2f %.2f %.2f | Tempo %.3f -> %.3f",id.c_str(),
         ldf32(item+0x288),ldf32(item+0x28c),ldf32(item+0x290),speed,adjusted);
@@ -181,23 +188,25 @@ extern "C" void pmcs_card_step(Cpu* c, unsigned item) {
         return;
     }
     if (!flight.rose || y<=flight.y) return;
-    const float dx=ldf32(item+0x288)-flight.x, dz=ldf32(item+0x290)-flight.z;
     // A diagonal exit must clear at least one full side, including the card collider.
-    constexpr float clearance=4.25f;
-    const float distance=std::max(std::abs(dx),std::abs(dz));
-    if (flight.bonus || distance<clearance) {
-        const float scale=distance>.001f ? clearance/distance : 0.f;
-        // The block row is centred at Z=0. Measure from its front
-        // clearance, not the randomized spawn (already up to Z=10).
-        // Adding the offset to the spawn can overshoot the floor.
-        constexpr float landingZ=clearance+7.f;
-        stf32(item+0x288,flight.bonus ? flight.landingX : flight.x+(scale ? dx*scale : clearance));
-        stf32(item+0x290,flight.bonus ? landingZ : flight.z+dz*scale);
-        const auto gravity=ld32(item+0x950);
-        if (gravity && ldf32(gravity+4)>-.08f) stf32(gravity+4,-.08f);
-        c->f[1].ps0=std::min(c->f[1].ps0,double(y-.08f));
+    // The block row is centred at Z=0. Measure from its front clearance, not the
+    // randomized spawn (already up to Z=10), which can overshoot the floor.
+    const auto push = pmcs::block_card_push(ldf32(item + 0x288), ldf32(item + 0x290),
+                                            flight.x, flight.z, flight.bonus, flight.landingX);
+    if (push.shouldPush) {
+        // Keep the swept collision history (prev/prev2 -> curr) outside the block's XZ bounds
+        // without altering Y history used by vertical floor/apex checks.
+        stf32(item + 0x288, push.targetX);
+        stf32(item + 0x294, push.targetX);
+        stf32(item + 0x2a0, push.targetX);
+        stf32(item + 0x290, push.targetZ);
+        stf32(item + 0x29c, push.targetZ);
+        stf32(item + 0x2a8, push.targetZ);
+        const auto gravity = ld32(item + 0x950);
+        if (gravity && ldf32(gravity + 4) > -.08f) stf32(gravity + 4, -.08f);
+        c->f[1].ps0 = std::min(c->f[1].ps0, double(y - .08f));
         LOG("[Block] Scheitelpunkt | Abstand %.2f -> %.2f | Fall ab %.2f %.2f %.2f",
-            distance,flight.bonus ? landingZ : clearance,ldf32(item+0x288),y,ldf32(item+0x290));
+            push.distance, push.targetDistance, push.targetX, y, push.targetZ);
     }
     flights.erase(it);
 }
@@ -215,7 +224,28 @@ std::atomic<unsigned> doorObject{}, doorLease{};
 std::atomic<uint64_t> doorUntilMs{};
 unsigned requestedInterval=1;
 bool pacingDoor=false;
+thread_local pmcs::WheelSequenceClock wheelSequence;
+
+// AngelScript stores short names inline and longer ones out of line.
+std::string_view script_string(unsigned addr) {
+    if (addr < mem::kMem2Start || addr > mem::kMem2End - 16) return {};
+    const unsigned len = ld32(addr);
+    if (!len || len > 96) return {};
+    const unsigned name = len <= 11 ? addr + 4 : ld32(addr + 4);
+    if (name < mem::kMem2Start || name > mem::kMem2End - len) return {};
+    return {reinterpret_cast<const char*>(mem::ptr(name)), len};
 }
+
+unsigned field_script_function(unsigned context) {
+    if (context < mem::kMem2Start || context > mem::kMem2End - 12) return 0;
+    const unsigned fn = ld32(context + 8);
+    return fn >= mem::kMem2Start && fn <= mem::kMem2End - 0x40 ? fn : 0;
+}
+}
+
+// Kept exported for existing generated code. R2_KinopioBoots water wheel
+// sequences now run at native FPS via pmcs_wheel_wait synchronization.
+extern "C" void pmcs_wheel_dispatch(Cpu*) {}
 extern "C" void pmcs_door_material(Cpu* c, unsigned object) {
     // SetTextureByMaterial: match the six face prefixes in as_mobj_bonusdoor.
     const auto mat=c->r[3];
@@ -259,7 +289,70 @@ extern "C" void pmcs_door_animation(Cpu* c, unsigned object) {
 // steady pacing and discarding load pauses (>150 ms).
 static void party_dbg_heartbeat(double delta60, int target);
 
-extern "C" void pmcs_frame_delta(Cpu* c,unsigned) {
+// Paint Splash v0.7.2 real60.cpp (MPL-2.0) identified these field
+// updates. Use measured 60 Hz units here, including non-integer steps.
+namespace {
+struct FieldSpeed {
+    pmcs::FieldSpeedCarry carry;
+    unsigned timer{}, generation{}, field{};
+    float restore{};
+    bool lent{};
+};
+thread_local FieldSpeed speedChange;
+
+void apply_field_speed(unsigned timer, float delta) {
+    auto& s = speedChange;
+    if (timer != s.timer || s.generation != pmcs::state::generation ||
+        s.field != pmcs::fieldGeneration || pmcs::effective_guest_fps() == 30) {
+        s = {};
+        return;
+    }
+    if (s.carry.remaining <= 0) return;
+    s.restore = ldf32(timer + 0x84);
+    stf32(timer + 0x84, s.carry.advance(s.restore, delta));
+    s.lent = true;
+}
+}
+
+extern "C" void pmcs_field_speed(unsigned timer) {
+    if (pmcs::effective_guest_fps() == 30) return;
+    auto& s = speedChange;
+    if (timer != s.timer || s.generation != pmcs::state::generation || s.field != pmcs::fieldGeneration)
+        s = {{}, timer, pmcs::state::generation.load(), pmcs::fieldGeneration.load()};
+    s.carry.record(ldf32(timer + 0x84), pmcs::currentDelta.load());
+}
+
+extern "C" void pmcs_field_speed_done(unsigned timer) {
+    auto& s = speedChange;
+    if (s.lent && timer == s.timer) stf32(timer + 0x84, s.restore);
+    s.lent = false;
+}
+
+extern "C" int pmcs_ignore_floor(unsigned item) {
+    if (!pmcs::native_mode() || pmcs::effective_guest_fps() == 30) return 0;
+    bool tracked = false;
+    bool rose = false;
+    float spawnY = 0.0f;
+    if (const auto it = flights.find(item); it != flights.end()) {
+        const auto& flight = it->second;
+        if (pmcs::monotonic_ms() - flight.ms <= 8000 && ld32(item + 0x9a4) == flight.data) {
+            tracked = true;
+            rose = flight.rose;
+            spawnY = flight.y;
+        }
+    }
+    // A bouncing ? block can overtake its pickup on the first partial frame or across a hitch.
+    return pmcs::ignore_block_floor(true, pmcs::currentDelta.load(),
+                                    ldf32(item + 0x28c), ldf32(item + 0x2a4),
+                                    tracked, rose, spawnY) ? 1 : 0;
+}
+
+extern "C" float pmcs_ride_turn(unsigned ride, float original) {
+    if (!pmcs::native_mode()) return original;
+    return pmcs::ride_turn(ldf32(ride + 12), ldf32(ride + 16), original, pmcs::currentDelta.load() * 0.5f);
+}
+
+extern "C" void pmcs_frame_delta(Cpu* c,unsigned timer) {
     using Clock=std::chrono::steady_clock;
     static thread_local Clock::time_point last{};
     static thread_local int lastTarget=-1;
@@ -274,6 +367,7 @@ extern "C" void pmcs_frame_delta(Cpu* c,unsigned) {
         residual=statLogicalSec=statWallSec=0;
     }
     const auto now=Clock::now();
+    pmcs::wheelSequence30.store(false, std::memory_order_relaxed);
     const int target=pmcs::effective_guest_fps();
     if (target!=lastTarget) {
         residual=0.0;
@@ -323,6 +417,7 @@ extern "C" void pmcs_frame_delta(Cpu* c,unsigned) {
         statLogicalSec=0.0;
         statWallSec=0.0;
     }
+    apply_field_speed(timer, float(delta));
     c->f[12].ps0=delta;
 }
 
@@ -330,6 +425,27 @@ extern "C" void pmcs_frame_delta(Cpu* c,unsigned) {
 extern "C" float pmcs_delta30() {
     if (!pmcs::native_mode()) return 1.0f;
     return std::clamp(pmcs::currentDelta.load(std::memory_order_relaxed)*0.5f, 0.01f, 2.0f);
+}
+
+// Smooth native-FPS linear interpolation for WindRotTbl lookup (f_022ADD0C USA / 0x022ADD98 EUR).
+// Returns 0 at 30 FPS / non-native mode so original Wii U lookup runs bit-identically.
+extern "C" int pmcs_wind_sample(uint32_t out_addr, uint32_t phase_addr, uint32_t tbl_addr) {
+    if (!pmcs::native_mode()) return 0;
+    if (pmcs_delta30() >= 0.999f) return 0;
+    const uint32_t len = ld32(tbl_addr + 8u);
+    const uint32_t entries = ld32(tbl_addr + 4u);
+    if (len == 0u || entries == 0u) return 0;
+    const float origPhase = ldf32(phase_addr);
+    const pmcs::WindSample ws = pmcs::wind_sample_step(origPhase, len);
+    if (ws.phase != origPhase) stf32(phase_addr, ws.phase);
+    const uint32_t p0 = entries + ws.idx0 * 12u;
+    const uint32_t p1 = entries + ws.idx1 * 12u;
+    for (uint32_t i = 0; i < 3u; ++i) {
+        const float a = ldf32(p0 + i * 4u);
+        const float b = ldf32(p1 + i * 4u);
+        stf32(out_addr + i * 4u, a + (b - a) * ws.frac);
+    }
+    return 1;
 }
 
 // Battle card menu 30 Hz step, scaled by QoL fastBattleMenu (~2.5x when ON, 1.0x when OFF).
@@ -526,6 +642,7 @@ pmcs::state::Commit pmcs::state::prepare_events(ss::Reader r) {
         flights.clear(); battle={}; pending={};
         lastRewardMs=0; rewardLane=0;
         doorObject=0; doorUntilMs=0; doorLease=0; pacingDoor=false;
+        wheelSequence={}; pmcs::wheelSequence30=false;
         requestedInterval=interval; pmcs::doorPacing30=false; pmcs::currentDelta=delta;
     };
 }
@@ -746,8 +863,9 @@ static bool actor_update_is(uint32_t actor, uint32_t update) {
     return valid_guest(vt) && !(vt & 3u) && ld32(vt + 0x1Cu) == update;
 }
 
-// The low "step" pass can cancel an entire high-FPS stride. Mirror Mario's
-// moving flag only for grounded followers moving toward a higher target.
+// The low "step" pass can cancel an entire high-FPS stride against stairs or
+// low floor bumps (e.g. rolled bridges). Mirror Mario's moving flag whenever a
+// grounded follower moves horizontally; full "frnt" wall collision still runs.
 extern "C" int pmcs_party_step_assist(unsigned party, unsigned col) {
     if (!valid_guest(col) || !actor_update_is(party, PMCS_ADDR_PARTY_UPDATE) ||
         ld32(party + 0x3B0u) != col) return 0;
@@ -756,8 +874,7 @@ extern "C" int pmcs_party_step_assist(unsigned party, unsigned col) {
         ld32(party + 0x510u) - 1u >= 3u || !(ld32(party + 0x52Cu) & 0x10000u) ||
         ld8(col + 0x44DFu) || pmcs_delta30() >= 1.0f) return 0;
 
-    return ldf32(party + 0x9D8u) > ldf32(party + 0x28Cu) &&
-           (ldf32(col) != ldf32(col + 0x0Cu) || ldf32(col + 8u) != ldf32(col + 0x14u));
+    return ldf32(col) != ldf32(col + 0x0Cu) || ldf32(col + 8u) != ldf32(col + 0x14u);
 }
 
 // Mario's stride scales with delta30, but each of the four contact substeps
@@ -887,19 +1004,29 @@ using ClockMap = std::unordered_map<uint32_t, TimedClock<T>>;
 
 struct GuestClocks {
     unsigned epoch{};
+    unsigned fieldGen{};
+    pmcs::WaterWheelChannel wheelL{}, wheelR{};
+    uint64_t wheelLMs{}, wheelRMs{};
+    std::unordered_map<uint32_t, uint64_t> wheelPulses;
+    ClockMap<pmcs::FixedStepWait> wheels, koopaCharges;
     ClockMap<pmcs::ActionSamples> actions;
     ClockMap<pmcs::RepeatSamples> repeats;
     ClockMap<pmcs::IntegerTimer> countdowns, counters;
     ClockMap<pmcs::TickBudget> steps, loops, blinks;
     ClockMap<pmcs::FractionalMoveTimer> updateMoves;
+    ClockMap<pmcs::ScriptWaitFrameDelta> waitFrames;
 };
 thread_local GuestClocks clocks;
+thread_local uint32_t scriptFrameCountCtx = 0;
 
 void sync_clocks_epoch() {
     const unsigned epoch = pmcs::state::generation.load();
-    if (clocks.epoch != epoch) {
+    const unsigned fieldGen = pmcs::fieldGeneration.load(std::memory_order_relaxed);
+    if (clocks.epoch != epoch || clocks.fieldGen != fieldGen) {
         clocks = {};
         clocks.epoch = epoch;
+        clocks.fieldGen = fieldGen;
+        scriptFrameCountCtx = 0;
     }
 }
 
@@ -927,10 +1054,91 @@ TimedClock<pmcs::FractionalMoveTimer>& update_move_entry_at(unsigned key) {
     return entry;
 }
 
+TimedClock<pmcs::ScriptWaitFrameDelta>& wait_frame_entry_at(unsigned key) {
+    sync_clocks_epoch();
+    const auto now = pmcs::monotonic_ms();
+    if (clocks.waitFrames.size() > 512) {
+        std::erase_if(clocks.waitFrames, [now](const auto& item) { return now - item.second.lastMs > 60000; });
+    }
+    auto& entry = clocks.waitFrames[key];
+    entry.lastMs = now;
+    return entry;
+}
+
 template<class T>
 T& clock_at(ClockMap<T>& map, unsigned key) {
     return clock_entry_at(map, key).clock;
 }
+}
+
+// Keep R2_KinopioBoots water wheels at their original 30 steps/s angular speed
+// while the whole scene runs at true native FPS, synchronize Rotate_Speed pulse
+// scripts so kicks are consumed exactly once, and keep waitframe(1)+getFrameCount
+// loops aligned to real elapsed time at native frame rate.
+extern "C" double pmcs_wheel_wait(unsigned context, double left, double delta60) {
+    if (!pmcs::native_mode() || pmcs::effective_guest_fps() == 30)
+        return left - delta60;
+    const bool first = (ld32(context + 0x68) & 0x80000000u) != 0;
+    double next = left - delta60;
+    const uint64_t tick = pmcs::logicTicks.load(std::memory_order_relaxed);
+    // NOK::ChaseStraight advances by GetMoveSpeed() per MovePosition call.
+    // Pace the loop, keeping its collision checks paired with each stride.
+    if (pmcs::koopa_chase_active(context, mem::kMem2Start, mem::kMem2End, ld32, script_string)) {
+        auto& charge = clock_entry_at(clocks.koopaCharges, context);
+        if (first && (!charge.lastTick || tick > charge.lastTick + 1)) {
+            charge.clock = {};
+            LOG("[Koopa] ChaseStraight 30 Hz | native target=%d | tick=%llu",
+                pmcs::effective_guest_fps(), (unsigned long long)tick);
+        }
+        charge.lastTick = tick;
+        next = charge.clock.advance(float(left), float(delta60), first);
+    } else if (pmcs::kinopioBoots.load(std::memory_order_relaxed)) {
+        const auto id = script_string(field_script_function(context) + 0x2c);
+        if (id == "WaterWheelControl_L") {
+            sync_clocks_epoch();
+            clocks.wheelLMs = pmcs::monotonic_ms();
+            next = clocks.wheelL.advance_wheel(float(left), float(delta60), first);
+        } else if (id == "WaterWheelControl_R") {
+            sync_clocks_epoch();
+            clocks.wheelRMs = pmcs::monotonic_ms();
+            next = clocks.wheelR.advance_wheel(float(left), float(delta60), first);
+        } else if (id == "Run_Stuck_HEI" || id == "WW_R_HummerHit") {
+            sync_clocks_epoch();
+            const auto now = pmcs::monotonic_ms();
+            if (clocks.wheelR.seen && now - clocks.wheelRMs > 300) clocks.wheelR = {};
+            if (clocks.wheelPulses.size() > 64) clocks.wheelPulses.clear();
+            next = clocks.wheelR.advance_pulse(float(left), float(delta60), first, clocks.wheelPulses[context]);
+        } else if (id == "WW_L_HummerHit") {
+            sync_clocks_epoch();
+            const auto now = pmcs::monotonic_ms();
+            if (clocks.wheelL.seen && now - clocks.wheelLMs > 300) clocks.wheelL = {};
+            if (clocks.wheelPulses.size() > 64) clocks.wheelPulses.clear();
+            next = clocks.wheelL.advance_pulse(float(left), float(delta60), first, clocks.wheelPulses[context]);
+        } else if (pmcs::single_tick_delta_script(id)) {
+            next = (first && left == 1.0) ? 0.0 : (left - delta60);
+        } else if (pmcs::fixed_30hz_wait_script(id)) {
+            next = clock_at(clocks.wheels, context).advance(float(left), float(delta60), first);
+        }
+    }
+    wait_frame_entry_at(context).clock.record_wait(left, delta60, next, first, tick);
+    return next;
+}
+
+extern "C" void pmcs_script_fc_ctx(unsigned context) {
+    scriptFrameCountCtx = context;
+}
+
+extern "C" float pmcs_script_frame_count(float orig) {
+    const unsigned context = scriptFrameCountCtx;
+    scriptFrameCountCtx = 0u;
+    if (!context || !pmcs::native_mode() || pmcs::effective_guest_fps() == 30)
+        return orig;
+    sync_clocks_epoch();
+    auto it = clocks.waitFrames.find(context);
+    if (it == clocks.waitFrames.end()) return orig;
+    it->second.lastMs = pmcs::monotonic_ms();
+    const uint64_t tick = pmcs::logicTicks.load(std::memory_order_relaxed);
+    return it->second.clock.consume_frame_count(orig, tick);
 }
 
 // BtlActionCommandMgr::Update writes a 60 Hz input history. Preserve a brief
@@ -1093,4 +1301,34 @@ extern "C" uint32_t pmcs_update_move_finish(unsigned ctx, int cur) {
     const uint32_t next = entry.clock.finish_step(cur, pmcs_delta30());
     if (next == 0u) clocks.updateMoves.erase(ctx);
     return next;
+}
+
+// 30 Hz fractional gate that fires immediately on the first frame (or after >300 ms idle)
+// so damage blink starts with zero lag and keeps exact 30 FPS duration at any framerate.
+extern "C" int pmcs_tick_30hz_immediate(unsigned key) {
+    if (!pmcs::native_mode()) {
+        clocks.blinks.erase(key);
+        return 1;
+    }
+    const float d30 = pmcs_delta30();
+    if (d30 >= 0.99f) {
+        clocks.blinks.erase(key);
+        return 1;
+    }
+    auto& entry = clock_entry_at(clocks.blinks, key);
+    if (entry.lastTick == 0) {
+        entry.lastTick = 1;
+        return 1;
+    }
+    return entry.clock.advance(d30) > 0;
+}
+
+// Keep a ~66.7 ms (2 * 30 Hz intervals) touch-history window for battle card flick detection
+// across all framerates (3 samples @ 30fps, 5 @ 60fps, 7 @ 90fps, 9 @ 120fps, 17 @ 240fps).
+// Derived from SomeComputerGuy/paintsplash (MPL-2.0).
+extern "C" uint32_t pmcs_card_flick_count(uint32_t kept) {
+    const float d30 = pmcs_delta30();
+    if (d30 >= 0.99f) return kept;
+    const uint32_t target = uint32_t(std::clamp<long>(1L + std::lround(2.0 / double(d30)), 3L, 25L));
+    return kept > target ? 4u : std::min(kept, 3u);
 }

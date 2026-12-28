@@ -5,6 +5,8 @@
 #include "pmcs_state_paint.h"
 #include "pmcs_query.h"
 #include "pmcs_stage.h"
+#include "pmcs_qol.h"
+#include "pmcs_expand.h"
 #include "mods/mod_hash.h"
 #include "runtime.h"
 #include "guest_addr.h"
@@ -157,7 +159,8 @@ uint64_t allocation_site(uint64_t tag) {
         }},
         {uintptr_t(siteExport),0xa4090,{{0x2c7,0x2c7}}}, {uintptr_t(siteInfo),0xa46a0,{{0x75,0x75}}},
         {uintptr_t(siteKeyboard),0xb6f20,{{0x2f,0x2f}}},
-        {uintptr_t(siteMain),0x131b90,{{0x4bc8,0x4bc8},{0x4bd9,0x4bd9},{0x53a8,0x4bc8},{0x53b9,0x4bd9}}},
+        {uintptr_t(siteMain),0x131b90,{{0x4bc8,0x4bc8},{0x4bd9,0x4bd9},{0x53a8,0x4bc8},{0x53b9,0x4bd9},
+                                      {0x5768,0x4bc8},{0x5779,0x4bd9}}},
         {uintptr_t(siteThread),0x22a8c0,{{0x2e,0x2e},{0x40,0x40},{0x89,0x89}}},
         {uintptr_t(siteMutex),0x22cbf0,{{0x26,0x26}}},
         {uintptr_t(siteFile),0x22d0e0,{{0x26,0x26}}},
@@ -173,7 +176,7 @@ uint64_t allocation_site(uint64_t tag) {
     LOG("[pmcs-ss] Unmapped runtime allocation tag=%llx",(unsigned long long)tag);
     return tag | (1ull<<63);
 }
-void layout(Writer& w) {
+void layout(Writer& w, bool previous062=false) {
     w.str(g_guest_build_name); w.str(g_guest_build_rpx_sha256);
     w.u32(sizeof(Cpu)); w.u32(mem::kMem2End);
     // fieldGeneration is a per-process transition counter, not a map ID.
@@ -182,6 +185,7 @@ void layout(Writer& w) {
     auto allocs=mem::runtime_alloc_log();
     w.u32(allocs.size());
     bool unmapped=false;
+    unsigned argvSites=0;
     const bool trace=getenv("PMCS_SS_TRACE")!=nullptr;
     for (const auto& a : allocs) {
         const auto site=allocation_site(a.tag);
@@ -189,7 +193,21 @@ void layout(Writer& w) {
             LOG("[pmcs-ss-alloc] addr=%08X bytes=%u rva=%llx site=%llx exactBuild=%d",
                 a.addr,a.size,(unsigned long long)a.tag,(unsigned long long)site,int(site>>63));
         unmapped |= (site>>63)!=0;
-        w.u32(a.addr); w.u32(a.size); w.u64(site);
+        w.u32(a.addr); w.u32(a.size);
+        // The previous CNFE01 v0.6.2 binary recorded the two 16-byte
+        // main() argv allocations as raw RVAs. Match its entire layout,
+        // including its exact build ID, only for that verified pair.
+        if (previous062 && a.size==16 && site==0x131b90+0x4bc8 && argvSites==0) {
+            w.u64((1ull<<63) | 0x144678);
+            ++argvSites;
+        } else if (previous062 && a.size==16 && site==0x131b90+0x4bd9 && argvSites==1) {
+            w.u64((1ull<<63) | 0x144689);
+            ++argvSites;
+        } else w.u64(site);
+    }
+    if (previous062) {
+        if (unmapped || argvSites!=2) { w.b.clear(); return; }
+        w.str("7c240626bd2fb874e23a61668b3f6600b75d70fa31ab71820099f622ea230ac3");
     }
     if (unmapped) {
         // A raw RVA is meaningful only within this exact executable.
@@ -352,7 +370,13 @@ bool restore(Image& image,std::string& why,bool& retry,unsigned field,const stat
         return w.b.size()>=skip && size_t(r.e-r.p)==w.b.size() &&
                !memcmp(r.p+skip,w.b.data()+skip,w.b.size()-skip);
     };
-    if (!same(s[Layout],live)) {
+    bool layoutMatches=same(s[Layout],live);
+    if (!layoutMatches && size_t(s[Layout].e-s[Layout].p)==live.b.size()+4+64) {
+        Writer previous;
+        layout(previous,true);
+        layoutMatches=!previous.b.empty() && same(s[Layout],previous);
+    }
+    if (!layoutMatches) {
         const auto r=s[Layout];
         size_t offset=0;
         while (offset<live.b.size() && offset<size_t(r.e-r.p) && r.p[offset]==live.b[offset]) ++offset;
@@ -400,6 +424,8 @@ bool restore(Image& image,std::string& why,bool& retry,unsigned field,const stat
         state::reset_controls();
         state::reset_things();
         state::reset_shop();
+        pmcs::expand::reset();
+        pmcs::qol::reset_transient_state();
         current=std::move(image.dest);
         ++state::generation;
         rumble::reset();

@@ -29,6 +29,8 @@ int main(int argc, char** argv) {
         assert(SDL_SaveBMP(surface, (std::filesystem::path(argv[1]) / (std::string(name) + ".bmp")).string().c_str()));
     };
     bool android = false, back = false, in_game = true, closed = false;
+    bool can_restart = false;
+    int restarts = 0;
     Answer forced = Answer::None;
     int quits = 0;
     // the Settings window as overlay.cpp lays it out: tabs, a page one row shorter, the bottom row
@@ -46,14 +48,17 @@ int main(int argc, char** argv) {
             ImGui::EndTabBar();
         }
         bool close = false;
-        const bool ask = bottom_row(android, &close);
+        bool restart = false;
+        const bool ask = bottom_row(android, &close, can_restart ? &restart : nullptr);
+        const auto restart_result = dialog(restart, true, back, Answer::None, true);
+        if (restart_result == Answer::Quit) ++restarts;
         if (close) closed = true;
         const auto answer = dialog(ask, in_game, back, forced);
         back = false;
         if (answer == Answer::Quit) quits++;
         ImGui::End(); ImGui::Render(); SDL_SetRenderDrawColor(renderer, 20, 23, 29, 255); SDL_RenderClear(renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer); SDL_RenderPresent(renderer);
-        return answer;
+        return restart_result == Answer::None ? answer : restart_result;
     };
     auto settings = [] { return ImGui::FindWindowByName("Wind Waker HD  -  Settings"); };
     auto popup = [] { return ImGui::FindWindowByName(quitprompt::kTitle); };
@@ -167,6 +172,25 @@ int main(int argc, char** argv) {
         assert(first == Answer::Cancel && quits == 2);
         settle(); assert(!popup_up());
     }
+    android = false;
+    can_restart = true;
+    settle();
+    const auto restart_pos = button_center(settings(), "Restart Game");
+    assert(restart_pos.x < button_center(settings(), kButton).x);
+    assert(click_at(restart_pos) == Answer::None);
+    settle();
+    auto* confirm = ImGui::FindWindowByName("Restart the game?");
+    assert(confirm && confirm->Active && !popup_up());
+    back = true;
+    assert(frame() == Answer::Cancel && restarts == 0);
+    settle();
+    assert(click_at(restart_pos) == Answer::None);
+    settle();
+    assert(confirm->Active);
+    press(ImGuiKey_GamepadDpadLeft);
+    assert(GImGui->NavId == confirm->GetID(kCancel));
+    press(ImGuiKey_GamepadDpadRight);
+    assert(press(ImGuiKey_GamepadFaceDown) == Answer::Quit && restarts == 1 && quits == 2);
     ImGui_ImplSDLRenderer3_Shutdown(); ImGui::DestroyContext(); SDL_DestroyRenderer(renderer); SDL_DestroySurface(surface);
     std::cout << "Quit Game: button in the bottom row (desktop and Android), controller reach, Cancel first, "
                  "A/B/Enter/Esc/mouse answers passed\n";

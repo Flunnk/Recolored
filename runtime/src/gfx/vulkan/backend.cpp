@@ -1,8 +1,10 @@
 #ifdef PMCS_CNFP01
 #include "pmcs_pacing.h"
+#include "pmcs_hd_ui.h"
 #include "pmcs_compatibility.h"
 #include "pmcs_stage.h"
 #include "pmcs_stutter_log.h"
+#include "pmcs_expand.h"
 #include "../headless_compose.h"
 #endif
 #ifdef PMCS_CNFP01
@@ -233,9 +235,10 @@ Renderer R;
 #ifdef PMCS_CNFP01
 namespace {
 struct VisibilityQueries {
+  static constexpr uint32_t capacity = 64;
   VkQueryPool pool{};
   uint32_t used{};
-  uint32_t address[64]{};
+  pmcs::VisibilityQuery queries[capacity]{};
 };
 std::unordered_map<Renderer::Submission*, VisibilityQueries> visibility;
 PFN_vkCmdBeginQuery beginVisibility{};
@@ -276,23 +279,29 @@ void reset_visibility(Renderer::Submission& slot) {
     if (!endVisibility) endVisibility = reinterpret_cast<PFN_vkCmdEndQuery>(vkGetDeviceProcAddr(R.device,"vkCmdEndQuery"));
     VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     info.queryType = VK_QUERY_TYPE_OCCLUSION;
-    info.queryCount = std::size(q.address);
+    info.queryCount = std::size(q.queries);
     if (!beginVisibility || !endVisibility ||
         vkCreateQueryPool(R.device,&info,nullptr,&q.pool)!=VK_SUCCESS) return;
   }
   q.used = 0;
-  record::vkCmdResetQueryPool(R.cmd,q.pool,0,std::size(q.address));
+  record::vkCmdResetQueryPool(R.cmd,q.pool,0,std::size(q.queries));
 }
 bool collect_visibility(Renderer::Submission& slot) {
   auto& q = visibility[&slot];
   if (!q.used) return true;
-  uint64_t values[64];
+  uint64_t values[VisibilityQueries::capacity];
   if (vkGetQueryPoolResults(R.device,q.pool,0,q.used,sizeof(values),values,
                             sizeof(uint64_t),VK_QUERY_RESULT_64_BIT)!=VK_SUCCESS) return false;
   std::lock_guard lock(pmcs::queryLock);
-  for (uint32_t i=0;i<q.used;++i) pmcs::samples[q.address[i]]=values[i];
+  for (uint32_t i=0;i<q.used;++i) {
+    const auto& query = q.queries[i];
+    values[i] = query.guest_samples(values[i]);
+    pmcs::samples[query.address] = values[i];
+  }
   static std::once_flag first;
-  std::call_once(first,[&]{ LOG("[pmcs] occlusion %08X: %llu samples",q.address[0],(unsigned long long)values[0]); });
+  std::call_once(first,[&]{
+    LOG("[pmcs] occlusion %08X: %llu samples",q.queries[0].address,(unsigned long long)values[0]);
+  });
   return true;
 }
 }
@@ -304,12 +313,12 @@ void record_mt::replay_visibility(const std::byte* bytes,size_t size,bool execut
   if (execute) query();
 }
 #endif
-bool begin_visibility(VkCommandBuffer cmd,uint32_t address) {
+bool begin_visibility(VkCommandBuffer cmd,pmcs::VisibilityQuery query) {
   auto& q = visibility[&R.submissions[R.activeSubmission]];
-  if (!q.pool || q.used >= std::size(q.address)) return false;
+  if (!q.pool || q.used >= std::size(q.queries)) return false;
   auto pool=q.pool;
   auto i=q.used++;
-  q.address[i]=address;
+  q.queries[i]=query;
   VkQueryControlFlags flags=R.enabledFeatures.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
   record_visibility({cmd,pool,i,flags,1});
   return true;
@@ -1064,7 +1073,14 @@ static UploadSlice upload_slice(VkDeviceSize& size, VkDeviceSize& alignment, boo
   }
   if (!grow) return UploadSlice{};
   if (handoff_trace::enabled()) handoff_trace::emit(handoff_trace::Lane::Producer, handoff_trace::Kind::UploadGrowBegin, 0, R.frame, size, upload_blocks().size());
-  auto buffer = create_buffer(std::max<VkDeviceSize>(32ull<<20,size),
+#ifdef PMCS_CNFP01
+  // Compact upload staging chunks (derived from paintsplash b1d3b9eb, MPL-2.0):
+  // start with 2 MB and grow in 4 MB chunks instead of reserving 32 MB upfront.
+  const VkDeviceSize minBlock = upload_blocks().empty() ? (2ull << 20) : (4ull << 20);
+#else
+  const VkDeviceSize minBlock = 32ull << 20;
+#endif
+  auto buffer = create_buffer(std::max<VkDeviceSize>(minBlock,size),
       VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
       VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
 #ifdef WWHD_DECOMP_FAST
@@ -4428,6 +4444,7 @@ void swap() {
   nextPicture=0;
   extern void pmcs_upload_step();
   pmcs_upload_step();
+  hd_ui::publish();
 #endif
 #ifdef PMCS_CNFP01
   const uint64_t trimT0 = pmcs_stutter::now_ns();
@@ -6323,6 +6340,9 @@ void shutdown_renderer_caches() {
     if (presentObservation || handoff_trace::enabled() || fallback_stats::storage) flush_present_observer();
     gamepad_backdrop_reset();
     reset_feedback_images();
+#ifdef PMCS_CNFP01
+    hd_ui::shutdown();
+#endif
     wait_idle();
   } catch (...) {
     // A replay error can surface during flush/idle. Always join and withdraw
@@ -6657,6 +6677,12 @@ static bool gamepad_touch(const SDL_Event& event) {
         return false;  // the game's window: mouse camera etc.
       }
       touchHeld = TouchIn::TvWindow;
+#ifdef PMCS_CNFP01
+      if (!pmcs::expand::map_touch(tx, ty, tx, ty, false)) {
+        touchHeld = TouchIn::None;
+        return false;
+      }
+#endif
     } else {
       return false;
     }
@@ -6687,6 +6713,9 @@ static bool gamepad_touch(const SDL_Event& event) {
       float nx, ny;
       tv_window_point(x, y, nx, ny);
       if (!gfx::overlay_hit(nx, ny, &tx, &ty, true)) tx = ty = 0;
+#ifdef PMCS_CNFP01
+      else pmcs::expand::map_touch(tx, ty, tx, ty, true);
+#endif
     }
     if (up) touchHeld = TouchIn::None;
     input::set_touch(!up, tx, ty);

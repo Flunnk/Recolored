@@ -1382,3 +1382,10 @@ HLE(snd_core, AXDecodeAdpcmData) {
         ++pos;
     }
 }
+
+namespace ax {
+void set_voice_ve_delta(uint32_t vpb, int16_t delta) {
+    std::lock_guard<std::mutex> lk(g_ax_mutex);
+    if (Voice* v = voice(vpb)) v->ve_delta = delta;
+}
+}  // namespace ax

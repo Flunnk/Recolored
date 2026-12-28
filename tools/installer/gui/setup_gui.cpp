@@ -1222,7 +1222,7 @@ static std::string home_folder() { return A.portable && !A.package.empty() ? A.p
 // (no copy-on-write clones on this drive) is said plainly and confirmed before it starts.
 static void screen_welcome() {
     page_header("Welcome", "Paper Mario Color Splash Recompiled, native PC port " + A.version);
-    ImGui::TextWrapped("Choose your extracted Paper Mario: Color Splash folder. Setup copies the game into data-pmcs/game and leaves the original untouched.");
+    ImGui::TextWrapped("Choose your extracted Paper Mario: Color Splash folder (Loadiine) or a Cemu .wua archive. Setup places the game into data-pmcs/game and leaves the original untouched.");
     muted("Allow about 10 GiB of free space. Setup downloads LLVM-MinGW (182 MiB), builds the game locally and removes the downloaded compiler. Saves and settings stay in " + A.data_dir + ".");
     int b = footer({"Quit", "Continue"}, 1);
     if (b == 0) A.exit_code = 0;
@@ -1256,15 +1256,18 @@ static void screen_menu() {
     if (A.cached_compiler && button("Remove downloaded compiler", ImVec2(w, 0), false, !busy()))
         request("remove_toolchain", "");
     if (!A.cleanup_message.empty()) muted(A.cleanup_message);
-    if (button("Choose another extracted game folder", ImVec2(w, 0))) go(Screen::Source);
+    if (button("Choose another game folder or .wua archive", ImVec2(w, 0))) go(Screen::Source);
     if (button("Open the folder", ImVec2(w, 0))) open_folder(home_folder());
     if (footer({"Quit"}) == 0) A.exit_code = 0;
 }
 
 static void screen_source() {
     page_header("Choose your game", "Paper Mario: Color Splash Recompiled");
-    ImGui::TextWrapped("Choose your USA (CNFE01) or EUR (CNFP01) folder containing code/main.rpx, content and meta.");
+    ImGui::TextWrapped("Choose your USA (CNFE01) or EUR (CNFP01) Loadiine folder (code/main.rpx, content, meta) or a Cemu compressed archive (.wua, no keys needed).");
+    static const SDL_DialogFileFilter wuaf[] = {{"Cemu Wii U archive (.wua)", "wua"}, {"All files", "*"}};
     if (button("Choose extracted game folder...", ImVec2(320, 0), A.source_path.empty(), !busy())) choose_folder("source");
+    ImGui::SameLine();
+    if (button("Choose .wua archive...", ImVec2(240, 0), false, !busy())) choose_file("source", wuaf, 2);
     ImGui::Spacing();
     if (!A.source_path.empty()) {
         ImGui::BeginChild("src", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
@@ -1276,7 +1279,7 @@ static void screen_source() {
     }
     int b = footer({"Back", "Next"}, 1, (A.probe_ok && !busy()) ? 0 : 2);
     if (b == 0) go(A.installed ? Screen::Menu : Screen::Welcome);
-    if (b == 1) start_install("folder");
+    if (b == 1) start_install(A.source_kind == "archive" ? "archive" : "folder");
 }
 
 static std::string base_name(const std::string& p) {

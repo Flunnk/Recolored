@@ -18,6 +18,7 @@
 #include "pmcs_addrs.h"
 #if defined(PMCS_CNFP01) && defined(_WIN32)
 #include "gfx/vulkan/pmcs_compatibility.h"
+#include "pmcs_restart.h"
 #endif
 #ifdef PMCS_CNFE01
 #include "pmcs_state.h"
@@ -509,6 +510,12 @@ static void enter_data_folder(int argc, char** argv) {
 extern "C" void synthetic_game_frame(Cpu*, PpcFunc);
 
 int main(int argc, char** argv) {
+#if defined(PMCS_CNFP01) && defined(_WIN32)
+    if (!pmcs::restart::startup()) {
+        MessageBoxW(nullptr, L"The previous session has not closed. Please restart manually.", L"Recolored", MB_ICONERROR);
+        return 1;
+    }
+#endif
 #ifdef PMCS_CNFP01
     // Also disable scripted capture requests in prebuilt SDK components.
     for (const char* name : {"WWHD_DUMP_FRAMES", "WWHD_DUMP_PASS", "WWHD_DUMP_LOAD_FRAMES",

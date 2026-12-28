@@ -16,6 +16,9 @@
 #include "dynres.h"
 #include "dynres_core.h"
 #include "interp.h"
+#ifdef PMCS_CNFP01
+#include "pmcs_pacing.h"
+#endif
 #include "platform/memory_trim.h"
 #include "savestate.h"
 #include "render_prof.h"
@@ -187,11 +190,19 @@ int nearest_level(float factor) {
     return best;
 }
 double target_fps() {
+#ifdef PMCS_CNFP01
+    if (pmcs::native_mode()) {
+        const int eff = pmcs::effective_guest_fps();
+        return eff > 0 ? double(eff) : double(std::max(interp::display_hz(), 60));
+    }
+    return double(pmcs::output_hz());
+#else
     switch (interp::mode()) {
     case 1: return interp::output_fps() > 0 ? interp::output_fps() : 60;
     case 2: return 60;
     default: return 30;
     }
+#endif
 }
 void log_change(float from, float to, float base, const Decision* d, double hold, const char* why, double budgetMs = 0) {
     char detail[160] = "";

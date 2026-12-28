@@ -3,6 +3,8 @@
 #include "gfx/renderer.h"
 #include "overlay/hostui.h"
 #include "pmcs_controls.h"
+#include "pmcs_cutout_assist.h"
+#include "pmcs_menu_pad.h"
 #include "pmcs_state.h"
 #include "pmcs_pacing.h"
 #include <atomic>
@@ -15,6 +17,7 @@ namespace pmcs {
 static std::atomic<int> selected{-1};
 static std::atomic<int> battlePromptsPref{-1};
 static std::atomic<int> battleDialoguePref{-1};
+static std::atomic<int> cutoutAssistPref{-1};
 static std::atomic<uint32_t> g_battle_epoch{1};
 int menu_key() {
     int current = selected.load();
@@ -55,6 +58,13 @@ bool battle_dialogue_enabled() {
 void set_battle_dialogue_enabled(bool enabled) {
     battleDialoguePref.store(enabled ? 1 : 0, std::memory_order_relaxed);
     hostui::set("pmcsBattleDialogue", enabled ? "1" : "0");
+}
+bool cutout_assist_enabled() {
+    return load_bool_pref(cutoutAssistPref, "pmcsCutoutAssist", false);
+}
+void set_cutout_assist_enabled(bool enabled) {
+    cutoutAssistPref.store(enabled ? 1 : 0, std::memory_order_relaxed);
+    hostui::set("pmcsCutoutAssist", enabled ? "1" : "0");
 }
 }
 
@@ -274,6 +284,74 @@ bool pmcs::battle_dialogue(std::string& out) {
 // input when the guest stops ticking it, including on scene changes.
 static std::atomic<uint64_t> traceUntil{}, menuUntil{};
 static std::atomic<uint32_t> scissors{};
+static std::atomic<uint32_t> traceState{};
+static std::atomic<float> traceStickX{0.0f}, traceStickY{0.0f};
+static pmcs::cutout_assist::LaneGuide g_cutout_guide;
+static std::atomic<uint32_t> g_help_page{0};
+static bool mem2_ok(uint32_t p, uint32_t size = 0x400u) {
+    return p >= mem::kMem2Start && p <= mem::kMem2End - size && !(p & 3u);
+}
+static uint32_t mem2_follow(uint32_t p) { return mem2_ok(p, 4u) ? ld32(p) : 0u; }
+static pmcs::cutout_assist::Point cutout_piece_end(uint32_t piece, bool from) {
+    const uint32_t at = piece + (from ? 44u : 52u);
+    return {float(ldf32(at)), float(ldf32(at + 4u))};
+}
+// Adapted from SomeComputerGuy/paintsplash game_state::cut_line() (MPL-2.0).
+static pmcs::cutout_assist::Line read_cutout_line(bool back, float sx, float sy) {
+    constexpr uint32_t kCutouts = 0x100B5F20u;
+    constexpr uint32_t kCutting = 4u, kCutWaits = 2u, kCutRuns = 3u;
+    constexpr uint32_t kCourses = 40u, kCourse = 84u, kPieceState = 28u, kPieceDone = 2u;
+    constexpr float kTurns = 42.0f, kStartsHere = 8.0f;
+    const uint32_t scene = ld32(kCutouts);
+    const uint32_t steps = mem2_ok(scene, 0x30u) ? ld32(scene + 4u) : 0u;
+    const uint32_t step = (mem2_ok(steps, 0x60u) && ld32(steps + 0x4Cu) == kCutting)
+        ? ld32(steps + 4u + 4u * kCutting) : 0u;
+    if (!mem2_ok(step, 0xC50u)) return {};
+    const uint32_t st = ld32(step + 0x0Cu);
+    if (st != kCutWaits && st != kCutRuns) return {};
+
+    uint32_t course = mem2_follow(mem2_follow(step) + kCourse);
+    if (!mem2_ok(course, 0x48u)) {
+        course = 0u;
+        uint32_t cand = mem2_follow(mem2_follow(mem2_follow(scene + kCourses)));
+        for (int n = 0; mem2_ok(cand, 0x48u) && n < 32; cand = ld32(cand + 4u), ++n) {
+            const uint32_t first = mem2_follow(ld32(cand + 0x1Cu));
+            if (!ld8(cand + 0x0Cu) || !mem2_ok(first, 0x40u)) continue;
+            const auto p0 = cutout_piece_end(first, true);
+            if (std::hypot(p0.x - sx, p0.y - sy) < kStartsHere) {
+                course = cand;
+                break;
+            }
+        }
+    }
+    if (!course) return {};
+    const uint32_t first = mem2_follow(ld32(course + 0x1Cu));
+    const uint32_t last = mem2_follow(ld32(course + 0x20u));
+    if (!mem2_ok(first, 0x40u) || !mem2_ok(last, 0x40u)) return {};
+    uint32_t piece = ld32(course + 0x38u);
+    bool turned = piece && ld32(course + 0x3Cu);
+    if (!piece) piece = first;
+
+    pmcs::cutout_assist::Line line;
+    line.reserve(16);
+    line.push_back({sx, sy});
+    if (back) {
+        const auto start = cutout_piece_end(first, true);
+        const auto end = cutout_piece_end(last, false);
+        if (std::fabs(start.x - end.x) > 0.5f || std::fabs(start.y - end.y) > 0.5f) return {};
+        if (piece != (turned ? last : first)) return {};
+        if (std::hypot(sx - start.x, sy - start.y) > kTurns) return {};
+        line.push_back(start);
+        turned = !turned;
+        piece = turned ? last : first;
+    }
+    for (int n = 0; mem2_ok(piece, 0x40u) && n < 256; ++n) {
+        if (ld32(piece + kPieceState) >= kPieceDone && line.size() > 1) break;
+        line.push_back(cutout_piece_end(piece, turned));
+        piece = ld32(piece + (turned ? 0u : 4u));
+    }
+    return line;
+}
 static uint32_t pack(float x,float y) {
     return 0x80000000u | (uint32_t(y)<<12) | uint32_t(x);
 }
@@ -284,8 +362,12 @@ extern "C" void pmcs_trace_tick(unsigned self) {
     if (state!=2 && state!=3) {
         traceUntil.store(0);
         scissors.store(0);
+        traceState.store(0);
+        traceStickX.store(0.0f, std::memory_order_relaxed);
+        traceStickY.store(0.0f, std::memory_order_relaxed);
         return;
     }
+    traceState.store(state, std::memory_order_relaxed);
     const float x=ldf32(self+0xc2c), y=ldf32(self+0xc30);
     if (x>=0 && x<=1280 && y>=0 && y<=720)
         scissors.store(pack(std::min(x,1279.f),std::min(y,719.f)));
@@ -294,8 +376,57 @@ extern "C" void pmcs_trace_tick(unsigned self) {
     if (traceUntil.exchange(frame+hold)<frame) TRACE("[pmcs] scissors active at %.1f %.1f",x,y);
 }
 
+bool pmcs::cutout_hud_state(CutoutHudState& out) {
+    out = {};
+    const uint64_t frame = render::frame_count();
+    const uint32_t st = traceState.load(std::memory_order_relaxed);
+    const uint32_t pt = scissors.load(std::memory_order_relaxed);
+    if (!frame || frame > traceUntil.load(std::memory_order_relaxed) || (st != 2u && st != 3u) || !pt)
+        return false;
+    out.active = true;
+    out.tracing = (st == 3u);
+    out.scissorsX = float(pt & 4095u);
+    out.scissorsY = float((pt >> 12) & 4095u);
+    out.stickX = traceStickX.load(std::memory_order_relaxed);
+    out.stickY = traceStickY.load(std::memory_order_relaxed);
+    return true;
+}
+
 static std::atomic<uint64_t> menuSession{}, worldReady{}, worldPress{};
 static std::atomic<bool> worldMenu{};
+
+// A field update can still run while a scripted actor or a talk window
+// owns input. Match TalkMgr's idle states and reject secondary talks too.
+// Layout and input masks from Project-Lumen-Etherion v1.5.0 (MPL-2.0).
+static bool dialogue_idle() {
+    const auto mgr = ld32(0x100b5f7c);
+    if (!mem2_ok(mgr, 0x1c) || ld32(mgr + 0x10) != mgr + 0x10) return false;
+    const auto handle = ld32(mgr + 0x18);
+    if (!mem2_ok(handle, 8)) return false;
+    const auto window = ld32(handle + 4);
+    if (!mem2_ok(window, 0x1914)) return false;
+    // Native BusyTalk (USA 025EC190, EUR 025EC26C) only tests the state.
+    // The byte at +0x1930 can stay set after the window closes, even in saves.
+    const auto state = ld32(window + 0x1910);
+    return state == 0 || state == 14;
+}
+
+static bool can_open_menu(bool world) {
+    const auto menu = ld32(0x100b5f6c);
+    if (!mem2_ok(menu, 0x25) || !dialogue_idle() || pmcs::help_visible() ||
+        traceUntil.load() >= render::frame_count()) return false;
+    const auto state = ld32(menu);
+    if (state && !(world && state == 4 && ld8(menu + 0x24))) return false;
+    if (world) return true;
+    const auto mgr = ld32(0x100b5ef0);
+    if (!mem2_ok(mgr, 16)) return false;
+    const auto entry = mem2_follow(ld32(mgr + 12));
+    if (!mem2_ok(entry, 8)) return false;
+    const auto actor = ld32(entry + 4);
+    return mem2_ok(actor, 0xcd6) && (ld32(actor + 0x520) & 1) &&
+           !(ld32(actor + 0x97c) & 0x626) && !(ld32(actor + 0xc58) & 4) &&
+           !ld16(actor + 0xcd4) && !ld16(actor + 0xcc4);
+}
 
 // Only the interactive world-map state polls the menu button at 0265D934.
 // Join its normal success branch, which pauses movement and owns menu exit.
@@ -303,7 +434,8 @@ extern "C" void pmcs_world_request(Cpu* c, unsigned) {
     const auto frame=render::frame_count();
     worldReady.store(frame+pmcs::frames_from_30hz(2));
     const auto until=worldPress.exchange(0);
-    if (until && frame<=until) c->r[3]=1;
+    if (until && frame<=until && can_open_menu(true)) c->r[3]=1;
+    else if (c->r[3] && !dialogue_idle()) c->r[3]=0;
 }
 extern "C" void pmcs_world_open(Cpu*, unsigned) {
     worldReady.store(0);
@@ -788,6 +920,7 @@ extern "C" void pmcs_manual_tick(Cpu*, unsigned page) {
     const uint64_t frame = render::frame_count();
     const bool mainHelp = page && (ld32(page + 0x208u) == 0u);
     helpUntil.store(mainHelp ? frame + 1u : 0u);
+    g_help_page.store(mainHelp ? page : 0u, std::memory_order_relaxed);
     const uint32_t menu = ld32(0x100B5F6Cu);
     const uint32_t tabBar = menu ? ld32(menu + 0x18u) : 0u;
     const uint32_t tabDisabled = tabBar ? ld32(tabBar + 0xE0u) : 0x1Fu;
@@ -812,9 +945,12 @@ static bool help_tab_hit(float x,float y) {
 enum class FieldMenu { Blocked, Ready, Open };
 static FieldMenu field_menu() {
     const auto field=ld32(0x100b5eec);
-    if (!field || ld8(field+0x68) || !ld8(field+0x54)) return FieldMenu::Blocked;
+    if (!mem2_ok(field, 0x69)) return FieldMenu::Blocked;
     switch (ld32(field+0x38)) {
-        case 11: return FieldMenu::Ready; // interactive field update (022B3638)
+        case 11: // Only an interactive field. An already open menu may own the pause flags.
+            if (ld8(field+0x68) || !ld8(field+0x54) || ld8(field+0x55) ||
+                ld8(field+0x58) || ld8(field+0x5b)) return FieldMenu::Blocked;
+            return FieldMenu::Ready;
         case 29: case 30: return FieldMenu::Open; // opening and running the menu
         default: return FieldMenu::Blocked;
     }
@@ -826,6 +962,10 @@ bool pmcs::state::field_ready() {
 
 void pmcs::state::reset_controls() {
     traceUntil=0; menuUntil=0; scissors=0; menuSession=0;
+    traceState=0; traceStickX.store(0.0f, std::memory_order_relaxed); traceStickY.store(0.0f, std::memory_order_relaxed);
+    g_cutout_guide.reset();
+    g_help_page.store(0u, std::memory_order_relaxed);
+    pmcs::menupad::reset();
     worldPress=0; worldReady=0; worldMenu=false; helpUntil=0;
     g_items_slot=0; g_items_last_subtab=0xFFu;
     clear_pause_state();
@@ -839,7 +979,7 @@ void pmcs::state::reset_controls() {
 
 extern "C" int pmcs_menu_request() {
     const auto until = menuUntil.exchange(0);
-    if (!until || render::frame_count() > until || field_menu()!=FieldMenu::Ready) return 0;
+    if (!until || render::frame_count() > until || field_menu()!=FieldMenu::Ready || !can_open_menu(false)) return 0;
     menuSession.store(render::frame_count()+pmcs::frames_from_30hz(90));
     TRACE("[pmcs] field menu requested");
     return 1;
@@ -874,8 +1014,11 @@ extern "C" void __wrap_imp_vpad_VPADRead(Cpu* c) {
     if (field!=FieldMenu::Open && !worldMenu.load()) menuSession.store(0);
     if (button) {
         if (ld32(status+4) & button) {
-            if (field==FieldMenu::Ready) menuUntil.store(frame + pmcs::frames_from_30hz(3));
-            else if (world) worldPress.store(frame + pmcs::frames_from_30hz(2));
+            // Check both the press and its consumption. Never queue a press from a cutscene.
+            menuUntil.store(0);
+            worldPress.store(0);
+            if (field==FieldMenu::Ready && can_open_menu(false)) menuUntil.store(frame + 1);
+            else if (world && can_open_menu(true)) worldPress.store(frame + 1);
             else TRACE("[pmcs] field menu blocked at frame %llu",(unsigned long long)frame);
         }
         for (uint32_t off : {0u,4u,8u}) st32(status+off,ld32(status+off)&~button);
@@ -889,6 +1032,8 @@ extern "C" void __wrap_imp_vpad_VPADRead(Cpu* c) {
     if (epoch!=pmcs::state::generation) {
         epoch=pmcs::state::generation;
         last=0; x=y=0; menuOpen=false; prevConfirm=false;
+        g_cutout_guide.reset();
+        pmcs::menupad::reset();
     }
     const auto session=menuSession.load();
     const auto menu=ld32(0x100b5f6c);
@@ -939,6 +1084,17 @@ extern "C" void __wrap_imp_vpad_VPADRead(Cpu* c) {
                                             input::kZL|input::kZR|input::kUp|input::kDown|0x18000000u;
             for (uint32_t off:{0u,4u,8u}) st32(status+off, ld32(status+off)&~stripCards);
             stf32(status+16, 0.f);
+        } else if (tab == pmcs::PauseTab::Help) {
+            constexpr uint32_t stripTabs = input::kL|input::kR|input::kZL|input::kZR;
+            for (uint32_t off:{0u,4u,8u}) st32(status+off, ld32(status+off)&~stripTabs);
+            const uint32_t hp = g_help_page.load(std::memory_order_relaxed);
+            if (!hp || !pmcs::menupad::step_help(status, hp)) {
+                constexpr uint32_t stripAll = input::kA|input::kX|input::kY|
+                                              input::kUp|input::kDown|input::kLeft|input::kRight|0x3C000000u;
+                for (uint32_t off:{0u,4u,8u}) st32(status+off, ld32(status+off)&~stripAll);
+                stf32(status+12, 0.f);
+                stf32(status+16, 0.f);
+            }
         } else {
             constexpr uint32_t stripAll = input::kA|input::kX|input::kY|input::kL|input::kR|
                                           input::kZL|input::kZR|input::kUp|input::kDown|
@@ -1027,22 +1183,41 @@ extern "C" void __wrap_imp_vpad_VPADRead(Cpu* c) {
     prevConfirm = false;
 
     const float ax=ldf32(status+0x14), ay=ldf32(status+0x18);
+    if (frame && frame <= traceUntil.load(std::memory_order_relaxed)) {
+        traceStickX.store(ax, std::memory_order_relaxed);
+        traceStickY.store(ay, std::memory_order_relaxed);
+    }
     const float magnitude=std::hypot(ax,ay);
     const auto point=scissors.load();
     if(!frame || frame>traceUntil.load() || !point || ld16(status+0x56) || !(magnitude>.18f)) {
         last=0;
+        g_cutout_guide.reset();
+        if (!frame || frame > traceUntil.load() || !point) {
+            pmcs::menupad::step_gallery(c, status);
+        }
         return;
     }
     const float sx=float(point&4095), sy=float((point>>12)&4095);
     if(!last || frame-last>pmcs::frames_from_30hz(3)) {
         x=sx; y=sy;
+        g_cutout_guide.reset();
         TRACE("[pmcs] scissors contact %.1f %.1f",x,y);
     } else {
-        // Limit lead over the game's accepted point so an overshoot at
-        // a corner cannot leave the touch far away from the scissors.
-        const float speed=float(frame-last)*9.f*pmcs::ui_frame_scale()*(std::min(magnitude,1.f)-.18f)/(.82f*magnitude);
-        x=std::clamp(sx+std::clamp(x-sx,-24.f,24.f)+speed*ax,0.f,1279.f);
-        y=std::clamp(sy+std::clamp(y-sy,-24.f,24.f)-speed*ay,0.f,719.f);
+        const float stepPx = float(frame-last)*9.f*pmcs::ui_frame_scale()*(std::min(magnitude,1.f)-.18f)/.82f;
+        pmcs::cutout_assist::Point guided{};
+        if (pmcs::cutout_assist_enabled() &&
+            g_cutout_guide.step({sx, sy}, read_cutout_line(false, sx, sy), read_cutout_line(true, sx, sy),
+                                ax, ay, stepPx, pmcs::monotonic_ms(), guided)) {
+            x = guided.x;
+            y = guided.y;
+        } else {
+            g_cutout_guide.reset();
+            // Limit lead over the game's accepted point so an overshoot at
+            // a corner cannot leave the touch far away from the scissors.
+            const float speed=stepPx/magnitude;
+            x=std::clamp(sx+std::clamp(x-sx,-24.f,24.f)+speed*ax,0.f,1279.f);
+            y=std::clamp(sy+std::clamp(y-sy,-24.f,24.f)-speed*ay,0.f,719.f);
+        }
     }
     last=frame;
     touch(status,x,y);

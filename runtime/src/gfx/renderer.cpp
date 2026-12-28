@@ -2,6 +2,10 @@
 // registry (renderer_ext.h).
 #include "renderer.h"
 #include "renderer_ext.h"
+#if defined(PMCS_CNFP01) && defined(_WIN32)
+#include "../pmcs_restart.h"
+#include "../overlay/hostui.h"
+#endif
 #include "post_color.h"
 #include "../screenshot.h"
 #include "../audio_out.h"
@@ -400,7 +404,9 @@ void shutdown() {
 }
 
 bool can_restart() {
-#if defined(_WIN32) || defined(__ANDROID__)
+#if defined(PMCS_CNFP01) && defined(_WIN32)
+    return !pmcs::restart::startup_dir.empty();
+#elif defined(_WIN32) || defined(__ANDROID__)
     return false;
 #else
     return !g_args.empty();
@@ -408,7 +414,17 @@ bool can_restart() {
 }
 
 bool restart() {
-#ifdef _WIN32
+#if defined(PMCS_CNFP01) && defined(_WIN32)
+    static bool restarting = false;
+    if (restarting) return true;
+    if (!pmcs::restart::launch()) {
+        MessageBoxW(nullptr, L"Could not restart the game. This session will stay open.", L"Recolored", MB_ICONERROR);
+        return false;
+    }
+    restarting = true;
+    hostui::quit();
+    return true;
+#elif defined(_WIN32)
     return false;
 #else
     std::string exe;

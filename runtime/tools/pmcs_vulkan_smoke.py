@@ -20,6 +20,7 @@ def run(app, game, folder, profile, preview=None, worker=True):
     settings = user / "settings.ini"
     # Performance must override the saved Safe profile for this start only.
     settings.write_text("skipIntroMovie=1\nresScale=1\n" +
+                        ("pmcsHdUi=0\n" if profile == "safe" else "") +
                         ("pmcsVulkanCompatibility=safe\n" if profile != "automatic" else ""))
     log = folder / "session.log"
     log.touch()
@@ -27,7 +28,7 @@ def run(app, game, folder, profile, preview=None, worker=True):
     env.update(WWHD_HIDDEN_WINDOWS="1", WWHD_NO_HOST_INPUT="1", WWHD_NO_GAMEPAD="1",
                SDL_AUDIO_DRIVER="dummy", WWHD_VK_PIPELINE_WARMUP="0", WWHD_SETTINGS=str(settings),
                WWHD_STATE_DIR=str(user / "states"), PMCS_SESSION_LOG=str(log),
-               PMCS_NATIVE_FPS="60", PMCS_FRAME_MODE="0", WWHD_EXIT_AT_FRAME="280")
+               PMCS_NATIVE_FPS="60", PMCS_FRAME_MODE="0", PMCS_HD_UI_LOG="1", WWHD_EXIT_AT_FRAME="280")
     if profile == "automatic":
         env.update(WWHD_VK_VALIDATION="1", WWHD_EXIT_AT_FRAME="2050",
                    WWHD_PRESS=",".join(f"{i}-{i+5}:8000" for i in range(30, 1320, 30)),
@@ -50,6 +51,8 @@ def run(app, game, folder, profile, preview=None, worker=True):
     fresh = profile == "safe" or (profile == "automatic" and int(match[2], 16) == 0x10de)
     assert bool(int(match[3])) == fresh and bool(int(match[4])) == (profile != "safe" and worker), log
     assert "[vulkan validation error]" not in text and "[runtime error]" not in text, log
+    if profile == "safe":
+        assert "[HD UI] ready" not in text and "[HD UI] bound" not in text, log
     if profile == "automatic":
         assert "validation available=1 enabled=1" in text, "Install the Vulkan SDK validation layer"
     if preview:
@@ -59,6 +62,8 @@ def run(app, game, folder, profile, preview=None, worker=True):
         assert re.search(r"\[pmcs\] occlusion [0-9A-F]+: [1-9]\d* samples", text), log
     elif profile == "automatic":
         assert "Ladezone TN_PortArea" in text, log
+        assert re.search(r"\[HD UI\] bound [0-9a-f]+ 1024x1024", text), log
+        assert "[HD UI] bound b91ac024f02a72d6 96x64" in text, log  # coin icon
         assert re.findall(r"internal resolution ([\d.]+)x", text)[-4:] == ["1", "1.5", "2", "3"], log
     print(match[0], flush=True)
 

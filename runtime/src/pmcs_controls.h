@@ -72,6 +72,15 @@ struct CardShopHudState {
     float focusCardY = 0.0f;
 };
 
+struct CutoutHudState {
+    bool active = false;
+    bool tracing = false;
+    float scissorsX = 640.0f;
+    float scissorsY = 360.0f;
+    float stickX = 0.0f;
+    float stickY = 0.0f;
+};
+
 bool help_visible();
 bool shop_input(unsigned status);
 bool shop_focus(float& x,float& y,float& width,float& height);
@@ -81,10 +90,13 @@ bool battle_hud_state(BattleHudState& out);
 bool battle_dialogue(std::string& out);
 bool pause_hud_state(PauseHudState& out);
 bool card_shop_hud_state(CardShopHudState& out);
+bool cutout_hud_state(CutoutHudState& out);
 void on_battle_start();
 uint32_t battle_epoch();
 bool battle_prompts_enabled();
 void set_battle_prompts_enabled(bool enabled);
 bool battle_dialogue_enabled();
 void set_battle_dialogue_enabled(bool enabled);
+bool cutout_assist_enabled();
+void set_cutout_assist_enabled(bool enabled);
 }

@@ -10,7 +10,7 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "v0.1.3-beta"
+VERSION = "v0.2.0-beta"
 LAUNCHER = "Paper Mario Color Splash Recompiled.exe"
 REGIONS = ("CNFE01", "CNFP01")
 SUPPORT = "sdk/host/shared/sdk_support.a"
@@ -21,7 +21,7 @@ FILES = (
     "sdk/include/ppc.h", "sdk/include/guest_addr.h", "sdk/include/recomp_table.h",
     "tools/installer/gui/setup_gui.cpp",
     *("tools/installer/" + name for name in (
-        "setup.py", "pmcs_setup.py", "toolchains.json", "build_cache.py", "code_mods.py",
+        "setup.py", "pmcs_setup.py", "wua.py", "toolchains.json", "build_cache.py", "code_mods.py",
         "decomp_setup.py", "decomp_platform.py")),
     *("tools/recomp/" + name for name in (
         "analyze.py", "builds.py", "crlive.py", "leaflocal.py", "ppc2c.py",

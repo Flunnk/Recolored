@@ -1,5 +1,7 @@
 #ifdef PMCS_CNFP01
 #include "pmcs_pacing.h"
+#include "pmcs_hd_ui.h"
+#include "pmcs_shadows.h"
 #include "pmcs_stutter_log.h"
 #endif
 #ifdef PMCS_CNFE01
@@ -141,6 +143,12 @@ static float parse_scale(const char* e) {
 }
 static std::atomic<float> g_res_requested{parse_scale(getenv("WWHD_RES_SCALE"))};
 static float g_res_frame = g_res_requested.load();  // render thread: the factor for this frame
+#ifdef PMCS_CNFP01
+static float g_shadow_frame = 1.0f;
+static bool pmcs_shadow_map(const Surface* s) {
+    return pmcs_shadows::is_map(s->width,s->height,s->slices,s->mips,s->format);
+}
+#endif
 static void latch_aspect();
 // dynamic resolution (dynres.h): render thread, the factor of the internal resolution for this frame.
 // Exactly 1 while off, so every size comes out as before.
@@ -185,6 +193,10 @@ void latch_res_scale() {
     for (auto& [f, v] : at)
         if (R.frame == f) set_res_scale(v);
     g_res_frame = g_res_requested.load(std::memory_order_relaxed);
+#ifdef PMCS_CNFP01
+    // All three attachments must see the same setting throughout a frame.
+    g_shadow_frame = pmcs_shadows::requested.load(std::memory_order_relaxed);
+#endif
     latch_aspect();
     latch_dynamic_resolution();
 }
@@ -268,6 +280,9 @@ static float target_scale(const Surface* s) {
     uint32_t width,height;
     if(!s->fmt.compressed&&s->mips==1&&mods::cemu::texture_extent(s->width,s->height,s->format,s->slices,s->tileMode,width,height))return 1.0f;
     if (s->fmt.compressed || s->mips > 1) return 1.0f;
+#ifdef PMCS_CNFP01
+    if (pmcs_shadow_map(s)) return g_shadow_frame;
+#endif
     // the half-size point-light buffer and its depth copy with Full-size torchlight: as many pixels as the
     // screen, so every pixel gets its own light instead of a neighbour's along silhouettes (gfx/area_sample.h)
     const float light = s->sizeClaim.size == gfx::TargetSize::Light && render::full_light() ? 2.0f : 1.0f;
@@ -285,6 +300,9 @@ static float target_scale(const Surface* s) {
 }
 // the dynamic resolution factor in target_scale's result (1 where it does not apply)
 static float target_dyn(const Surface* s) {
+#ifdef PMCS_CNFP01
+    if (pmcs_shadow_map(s)) return 1.0f;
+#endif
     if (g_dyn_frame == 1.0f || s->sizeClaim.size == gfx::TargetSize::Console || s->fmt.compressed || s->mips > 1 || s->slices > 1) return 1.0f;
     uint32_t width,height;
     if(mods::cemu::texture_extent(s->width,s->height,s->format,s->slices,s->tileMode,width,height))return 1.0f;
@@ -925,10 +943,19 @@ struct SurfaceMemoryPool {
         uint32_t liveCount = 0;
         std::vector<Span> freeSpans;
     };
+#ifdef PMCS_CNFP01
+    // 16 MB slabs (SomeComputerGuy/paintsplash 98a66e37, MPL-2.0) reduce VRAM fragmentation
+    // as textures and render targets are resized or evicted.
+    static constexpr VkDeviceSize kSlabSize = 16ull << 20;
+    static constexpr VkDeviceSize kMidSlabSize = 16ull << 20;
+    static constexpr VkDeviceSize kFallbackSlabSize = 8ull << 20;
+    static constexpr VkDeviceSize kMaxSuballoc = 8ull << 20;
+#else
     static constexpr VkDeviceSize kSlabSize = 64ull << 20;
     static constexpr VkDeviceSize kMidSlabSize = 32ull << 20;
     static constexpr VkDeviceSize kFallbackSlabSize = 8ull << 20;
     static constexpr VkDeviceSize kMaxSuballoc = 16ull << 20;
+#endif
     std::mutex mutex;
     VkDevice device = VK_NULL_HANDLE;
     std::vector<Slab> slabs;
@@ -2895,6 +2922,9 @@ static void keep_spare(Surface* s,Surface& old) {
 }
 // a render target that dynamic resolution scales (as target_dyn with a factor below 1)
 static bool dyn_target(const Surface* s) {
+#ifdef PMCS_CNFP01
+    if (pmcs_shadow_map(s)) return false;
+#endif
     if(!s->image||s->sizeClaim.size==gfx::TargetSize::Console||s->imageType!=VK_IMAGE_TYPE_2D||s->viewType!=VK_IMAGE_VIEW_TYPE_2D||s->fmt.compressed||s->mips>1||s->slices>1)return false;
     if(!(s->usage&(s->fmt.depth?VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)))return false;
     uint32_t width,height;
@@ -2996,7 +3026,10 @@ static Surface* rescale(Surface* s) {
         exception_report::raise("Vulkan GX2 surface cannot be a render target");
     }
     if(s->scale==wanted&&s->ax==ax&&s->ay==ay&&(s->usage&attachment))return s;
-    const bool keep=dynres::on()&&(s->usage&attachment);  // a render target already: worth keeping
+    bool keep=dynres::on()&&(s->usage&attachment);  // a render target already: worth keeping
+#ifdef PMCS_CNFP01
+    if (pmcs_shadow_map(s)) keep=false;
+#endif
     if(!dynres::on()&&!s->spares.empty())release_spares(s);
     Surface replacement;
     replacement.width=s->width;replacement.height=s->height;replacement.slices=s->slices;replacement.mips=s->mips;
@@ -3184,6 +3217,16 @@ static const CachedGuestLevel& level_in_guest(Surface* s,uint32_t level) {
     return cached;
 }
 static uint32_t mip_base(Surface* s,uint32_t level) { return level_in_guest(s,level).address; }
+#ifdef PMCS_CNFP01
+bool hd_ui::snapshot(Surface* s, std::vector<uint8_t>& out) {
+    const auto base = mip_base(s, 0);
+    if (s->dirty || !s->dataSize || base < mem::kMem2Start ||
+        uint64_t(base) + s->dataSize > mem::kMem2End) return false;
+    uint32_t w, h, layers;
+    decode_level(s, 0, base, out, w, h, layers);
+    return ((1469598103934665603ull ^ content_hash(mem::ptr(base), s->dataSize)) * 1099511628211ull) == s->contentHash;
+}
+#endif
 // Texture staging (WWHD_VK_TEXTURE_STAGING): "ring" copies each level through the recording submission's
 // upload arena (backend.cpp allocate_upload; reused once that submission's fence completes) when it fits in
 // a block the arena already has and the submission's texture staging stays within

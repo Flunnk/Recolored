@@ -11,6 +11,9 @@ import shutil
 import uuid
 import unittest
 
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 from pmcs_setup import EXE, cached_compiler, compiler_storage, install, remove_cached_compiler, validate, wizard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recomp"))

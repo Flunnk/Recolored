@@ -30,6 +30,7 @@ inline std::atomic<int> frameMode{0};
 inline std::atomic<int> nativeFps{60};
 // Temporary 30 Hz pacing guard for BonusDoor script timing.
 inline std::atomic<bool> doorPacing30{false};
+inline std::atomic<bool> wheelSequence30{false};
 // QoL: speed up battle card menu animations/transitions (~2.5x) at all framerates (including 30 fps).
 inline std::atomic<bool> fastBattleMenu{true};
 // Current guest frame delta in 60 Hz units (2.0 @ 30fps, 1.0 @ 60fps, 0.5 @ 120fps...).

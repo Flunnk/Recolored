@@ -19,6 +19,7 @@
 #include "backend.h"
 #include "pmcs_state_trace.h"
 #ifdef PMCS_CNFP01
+#include "pmcs_hd_ui.h"
 #include "../../pmcs_query.h"
 #include "../../pmcs_stage.h"
 #include "pmcs_stutter_log.h"
@@ -3698,6 +3699,14 @@ Surface* resolve_texture(const uint32_t* r, vk::Shader* sh, uint32_t unit, bool*
   }
   if (didSub || (!s->gpuWritten && (s->lastCheckedFrame != R.frame || s->evicted)))
     upload_surface(s);
+#ifdef PMCS_CNFP01
+  if (!sh->vertex && !didSub && !depthCompare) {
+    if (auto* hd = hd_ui::replacement(s)) {
+      if (substituted) *substituted = true;
+      return hd;
+    }
+  }
+#endif
   // a lit material's variant reads the full-resolution stand-in of the light buffer (full_shadow_image)
   if (!sh->vertex && sh->fullShadow && unit + 1 == (sh->fullShadow & 0xFF) && !shadowTwinReplay && !aoPrivateReplay)
     if (Surface* full = full_shadow_image(s)) {
@@ -3740,6 +3749,16 @@ VkSampler resolve_sampler(const uint32_t* r, vk::Shader* sh, uint32_t unit, cons
   const uint32_t* samplerWords = r + REGADDR::SQ_TEX_SAMPLER_WORD0_0 +
                                   (samplerBase + samplerId) * 3;
   uint32_t patchedSampler[3];
+#ifdef PMCS_CNFP01
+  if (hd_ui::is_replacement(s)) {
+    // Paint Splash's two-level sampler. Keep guest addressing and XY filtering.
+    // Linear between HD and original, LOD [0, 1], bias -1 in signed 6-bit fractions.
+    patchedSampler[0] = (samplerWords[0] & ~(3u << 17)) | (2u << 17);
+    patchedSampler[1] = (64u << 10) | (0xfc0u << 20);
+    patchedSampler[2] = samplerWords[2];
+    return sampler(patchedSampler, false, false, false, s->linearFiltering);
+  }
+#endif
   if (!sh->vertex && ao_mode() >= 1 && unit == 0 &&
       sh->kind == gfx::ProgramKind::OcclusionPixel) {
     memcpy(patchedSampler, samplerWords, sizeof patchedSampler);
@@ -6609,9 +6628,10 @@ void draw(const uint32_t *r, uint32_t prim, uint32_t count, uint32_t indexType,
   }
 #endif
 #ifdef PMCS_CNFP01
-  extern bool begin_visibility(VkCommandBuffer,uint32_t);
+  extern bool begin_visibility(VkCommandBuffer,pmcs::VisibilityQuery);
   extern void end_visibility(VkCommandBuffer);
-  const bool measure = r[pmcs::queryReg] && begin_visibility(cmd,r[pmcs::queryReg]);
+  const auto queryAddress = r[pmcs::queryReg];
+  const bool measure = queryAddress && begin_visibility(cmd,{queryAddress,sx,sy});
 #endif
   if (nativeIndices) {
     bindIndex(nativeIndexSlice.buffer, nativeIndexSlice.offset,

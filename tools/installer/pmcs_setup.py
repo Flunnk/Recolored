@@ -12,10 +12,95 @@ import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 
+_INSTALLER_DIR = str(Path(__file__).resolve().parent)
+if _INSTALLER_DIR not in sys.path:
+    sys.path.insert(0, _INSTALLER_DIR)
+import wua  # noqa: E402
+
 TITLE_IDS = {"000500001F600B00", "000500001F600A00", "00050000101F6000", "00050000101F5F00"}
 EXE = "bin/recolored.exe"
 GAME = "game"
 GAME_DIRS = ("code", "content", "meta")
+
+
+def _parse_title_ids(xml_bytes, name):
+    tree = ET.fromstring(xml_bytes)
+    values = {(e.text or "").strip().upper().replace("-", "") for e in tree.iter()
+              if e.tag.split("}")[-1] == "title_id"}
+    if not values or not values <= TITLE_IDS:
+        raise ValueError(f"Missing or unsupported Paper Mario: Color Splash title ID in {name}.")
+    return values
+
+
+def _parse_title_version(xml_bytes):
+    try:
+        tree = ET.fromstring(xml_bytes)
+        for e in tree.iter():
+            if e.tag.split("}")[-1] == "title_version":
+                txt = (e.text or "").strip()
+                if txt.isdigit():
+                    return int(txt)
+                return int(txt, 16)
+    except (ET.ParseError, ValueError):
+        pass
+    return None
+
+
+def _validate_metadata_and_rpx(meta_bytes, app_bytes, rpx_bytes, digest, *, source_is_wua=False, archive_version=None):
+    ids = set(_parse_title_ids(meta_bytes, "meta/meta.xml"))
+    if app_bytes is not None:
+        ids.update(_parse_title_ids(app_bytes, "code/app.xml"))
+    if len(ids) != 1:
+        raise ValueError("The title IDs in code/app.xml and meta/meta.xml do not match.")
+    actual = hashlib.sha256(rpx_bytes).hexdigest()
+    meta_ver = _parse_title_version(meta_bytes)
+    eff_ver = archive_version if archive_version is not None else meta_ver
+    missing_v16 = source_is_wua and eff_ver is not None and eff_ver < 16
+    if digest is None:
+        from builds import by_sha256
+        region = by_sha256(actual)
+        if not region or region.name not in ("CNFE01", "CNFP01"):
+            if missing_v16:
+                raise ValueError(
+                    f"Unsupported main.rpx (found title version v{eff_ver}). "
+                    "Recolored requires Paper Mario: Color Splash with update v16 included in the .wua archive."
+                )
+            raise ValueError("Unsupported main.rpx. Use an unmodified USA (CNFE01) or EUR (CNFP01) dump.")
+        if region.title_id not in ids:
+            raise ValueError(f"The title ID does not match the {region.name} main.rpx.")
+    elif actual != digest:
+        if missing_v16:
+            raise ValueError(
+                f"This .wua archive has title version v{eff_ver}, which lacks the expected v16 update "
+                "for the compiled PMCS build."
+            )
+        raise ValueError("This main.rpx differs from the compiled PMCS build. Use the matching dump for this executable.")
+    return ids.pop()
+
+
+def validate_wua(path, digest):
+    if not path:
+        raise ValueError("Choose a Paper Mario: Color Splash .wua archive.")
+    wua_path = Path(path).resolve()
+    if not wua_path.is_file():
+        raise ValueError(f"The .wua archive was not found: {wua_path}")
+    arc = wua.WuaArchive(wua_path)
+    if not arc.has_file("code/main.rpx"):
+        raise ValueError("Missing code/main.rpx inside the .wua archive.")
+    for name in ("content", "meta"):
+        prefix = name + "/"
+        if not any(f.path.lower().startswith(prefix) for f in arc.files):
+            raise ValueError(f"Missing or empty {name} folder inside the .wua archive.")
+    meta_bytes = arc.read_file_bytes("meta/meta.xml")
+    if meta_bytes is None:
+        raise ValueError("Missing meta/meta.xml inside the .wua archive.")
+    app_bytes = arc.read_file_bytes("code/app.xml")
+    rpx_bytes = arc.read_file_bytes("code/main.rpx")
+    tid = _validate_metadata_and_rpx(
+        meta_bytes, app_bytes, rpx_bytes, digest,
+        source_is_wua=True, archive_version=arc.effective_version,
+    )
+    return wua_path, tid, arc
 
 
 def validate(path, digest):
@@ -32,30 +117,13 @@ def validate(path, digest):
     for name in ("content", "meta"):
         if not (root / name).is_dir() or not any((root / name).iterdir()):
             raise ValueError(f"Missing or empty {name} folder.")
-    ids = set()
-    for name in ("meta/meta.xml", "code/app.xml"):
-        xml = root / name
-        if not xml.exists() and name == "code/app.xml":
-            continue
-        tree = ET.parse(xml)
-        values = {(e.text or "").strip().upper().replace("-", "") for e in tree.iter()
-                  if e.tag.split("}")[-1] == "title_id"}
-        if not values or not values <= TITLE_IDS:
-            raise ValueError(f"Missing or unsupported Paper Mario: Color Splash title ID in {name}.")
-        ids.update(values)
-    if len(ids) != 1:
-        raise ValueError("The title IDs in code/app.xml and meta/meta.xml do not match.")
-    actual = hashlib.sha256(rpx.read_bytes()).hexdigest()
-    if digest is None:
-        from builds import by_sha256
-        region = by_sha256(actual)
-        if not region or region.name not in ("CNFE01", "CNFP01"):
-            raise ValueError("Unsupported main.rpx. Use an unmodified USA (CNFE01) or EUR (CNFP01) dump.")
-        if region.title_id not in ids:
-            raise ValueError(f"The title ID does not match the {region.name} main.rpx.")
-    elif actual != digest:
-        raise ValueError("This main.rpx differs from the compiled PMCS build. Use the matching dump for this executable.")
-    return root, ids.pop()
+    meta_xml = root / "meta/meta.xml"
+    if not meta_xml.is_file():
+        raise ValueError("Missing meta/meta.xml.")
+    app_xml = root / "code/app.xml"
+    app_bytes = app_xml.read_bytes() if app_xml.exists() else None
+    tid = _validate_metadata_and_rpx(meta_xml.read_bytes(), app_bytes, rpx.read_bytes(), digest)
+    return root, tid
 
 
 def publish(dest, source=None, state=None):
@@ -197,13 +265,19 @@ def install(package, data, game, title_id, version, *, digest=None, emit=None, m
     """
     data, game = data.resolve(), game.resolve()
     dest = data / GAME
-    if dest.resolve() != dest or data.is_relative_to(game) or (game != dest and game.is_relative_to(dest)):
+    is_wua = game.is_file() and wua.is_wua_file(game)
+    if dest.resolve() != dest or data.is_relative_to(game) or (not is_wua and game != dest and game.is_relative_to(dest)):
         raise ValueError("Choose separate game and installation folders without links or nested copies.")
     data.mkdir(parents=True, exist_ok=True)
-    copying = game != dest
+    copying = is_wua or game != dest
     if copying and dest.exists() and not dest.is_dir():
         raise ValueError(f"Expected a folder at {dest}.")
-    steps = [("copy", "Copy and verify game files")] if copying else []
+    if is_wua:
+        steps = [("extract", "Extract and verify .wua archive")]
+    elif copying:
+        steps = [("copy", "Copy and verify game files")]
+    else:
+        steps = []
     if manifest:
         steps.extend([("compiler", "Prepare LLVM-MinGW"), ("translate", "Translate main.rpx"),
                       ("compile", "Compile game code"), ("app", "Link and verify Recolored"),
@@ -214,7 +288,14 @@ def install(package, data, game, title_id, version, *, digest=None, emit=None, m
     with tempfile.TemporaryDirectory(prefix="build-", dir=data, ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
         local = work / GAME if copying else dest
-        if copying:
+        if is_wua:
+            if emit:
+                emit(dict(event="step", id="extract"))
+            arc = wua.WuaArchive(game)
+            arc.extract(local, emit=emit)
+            if validate(local, digest)[1] != title_id:
+                raise ValueError("The .wua archive changed during extraction. Please try again.")
+        elif copying:
             if emit:
                 emit(dict(event="step", id="copy"))
             copy_game(game, local, emit)
@@ -356,9 +437,29 @@ def wizard(pkg, data, emit, compiler=None):
                 if not installed or (migrate and installed["version"] != version):
                     raise ValueError("Choose your game folder to install this release.")
                 path = installed["game_dir"]
-            game, tid = validate(path, digest)
+            use_wua = (not migrate and req.get("source") != "installed" and path and
+                       (req.get("source") == "archive" or wua.is_wua_file(path)))
+            if use_wua:
+                game, tid, arc = validate_wua(path, digest)
+            else:
+                game, tid = validate(path, digest)
+                arc = None
             if cmd == "probe":
-                reply.update(kind="folder", path=str(game), title="Paper Mario: Color Splash", in_place=game == data / GAME)
+                if use_wua:
+                    ver = arc.effective_version
+                    upd_note = f" + update {arc.update_folder}" if arc.update_folder else ""
+                    reply.update(
+                        kind="archive",
+                        path=str(game),
+                        title="Paper Mario: Color Splash",
+                        bytes=arc.uncompressed_bytes,
+                        message=(
+                            f"Cemu .wua archive: Paper Mario: Color Splash ({arc.title_folder}{upd_note}, v{ver}, "
+                            f"{arc.uncompressed_bytes / 2**30:.2f} GiB uncompressed). No keys required."
+                        ),
+                    )
+                else:
+                    reply.update(kind="folder", path=str(game), title="Paper Mario: Color Splash", in_place=game == data / GAME)
             elif cmd == "install":
                 if migrate and tid != installed["title_id"]:
                     raise ValueError("The game region changed. Choose the game folder to rebuild.")

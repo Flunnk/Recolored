@@ -26,6 +26,9 @@
 #include "overlay/guest_hud.h"
 #include "gfx/display_modes.h"
 #include "platform/dual_display.h"
+#ifdef PMCS_CNFP01
+#include "pmcs_expand.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -133,6 +136,16 @@ layout(location=0) out vec4 result;
 layout(push_constant) uniform Params { vec4 color; } params;
 void main() { result=params.color; }
 )glsl";
+// Soft black fade outside the 16:9 picture in Expand rooms whose walls end (paintsplash ad1094d7, MPL-2.0)
+const char* sideFadeSource = R"glsl(#version 450
+layout(location=0) in vec2 uv;
+layout(location=0) out vec4 result;
+layout(push_constant) uniform Params { vec4 p; } u;
+void main() {
+ float a=u.p.y*smoothstep(1.0,1.1,abs(uv.x*2.0-1.0)*u.p.x);
+ result=vec4(0.0,0.0,0.0,a);
+}
+)glsl";
 // stamina wheel of the "climb any wall" mod (as mods/mod_hud.mm), premultiplied
 const char* hudSource = R"glsl(#version 450
 layout(location=0) in vec2 uv;
@@ -197,7 +210,7 @@ PresentParams present_params(bool aa,int filter,float scale,bool sourceLinear,bo
   filter==0||scale<=1?1:filter==1?scale:1e4f,scale<1?1/scale:1};
 }
 // pipeline kinds: the scaled picture (opaque / with opacity), a filled rectangle, the mod HUD
-enum Kind : uint32_t { kImage, kImageBlend, kSolid, kHud, kMoveHud, kBackdrop,
+enum Kind : uint32_t { kImage, kImageBlend, kSolid, kSideFade, kHud, kMoveHud, kBackdrop,
                        kPlain, kPlainBlend, kBars, kBarsBlend };  // (the last four: present_trim.h)
 struct ScreenResources {
  bool drawable=false,captureTransfer=false; std::vector<VkImageView> views;
@@ -350,7 +363,7 @@ VkPipeline pipeline(PresentResources& resources,VkFormat format,Kind kind=kImage
    vs=module(resources,trimBars?present_trim::bars_vertex_source():vertexSource,true);
    fs=module(resources,trimBars?present_trim::bars_fragment_source():present_trim::plain_fragment_source(),false);
   } else {
-  vs=module(resources,vertexSource,true);fs=module(resources,kind==kSolid?solidSource:kind==kHud?hudSource:kind==kMoveHud?moveHudSource:resources.imageFragmentSource,false);
+  vs=module(resources,vertexSource,true);fs=module(resources,kind==kSolid?solidSource:kind==kSideFade?sideFadeSource:kind==kHud?hudSource:kind==kMoveHud?moveHudSource:resources.imageFragmentSource,false);
   }
   VkPipelineShaderStageCreateInfo stages[2]{};
   for(int i=0;i<2;++i){stages[i].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;stages[i].stage=i?VK_SHADER_STAGE_FRAGMENT_BIT:VK_SHADER_STAGE_VERTEX_BIT;stages[i].module=i?fs:vs;stages[i].pName="main";}
@@ -360,7 +373,7 @@ VkPipeline pipeline(PresentResources& resources,VkFormat format,Kind kind=kImage
   VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};rs.polygonMode=VK_POLYGON_MODE_FILL;rs.cullMode=VK_CULL_MODE_NONE;rs.lineWidth=1;
   VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};ms.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
   VkPipelineColorBlendAttachmentState blend{};blend.colorWriteMask=15;
-  if(kind==kImageBlend||kind==kSolid||kind==kPlainBlend||kind==kBarsBlend) {
+  if(kind==kImageBlend||kind==kSolid||kind==kSideFade||kind==kPlainBlend||kind==kBarsBlend) {
    // overlay opacity: source alpha over the picture underneath
    blend.blendEnable=VK_TRUE;blend.colorBlendOp=blend.alphaBlendOp=VK_BLEND_OP_ADD;
    blend.srcColorBlendFactor=blend.srcAlphaBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
@@ -588,6 +601,19 @@ void compose(VkImage image,VkImageView view,VkImageLayout& layout,VkExtent2D ext
   record::vkCmdPushConstants(cmd,quadLayout,pushStages,0,sizeof(params),&params);record::vkCmdDraw(cmd,3,1,0,0);
  }
  record::vkCmdSetScissor(cmd,0,1,&scissor);
+#ifdef PMCS_CNFP01
+ if(!quads.empty()&&!quads.front().solid&&pmcs::expand::wide()>1.0001f&&pmcs::expand::dark_sides()>0.001f) {
+  const auto& mq=quads.front();
+  VkViewport vp{mq.box.x,mq.box.y,mq.box.w,mq.box.h,0,1};
+  record::vkCmdSetViewport(cmd,0,1,&vp);
+  record::vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline(format,kSideFade));
+  PresentParams sp{};
+  const float p[4]={pmcs::expand::wide(),pmcs::expand::dark_sides(),0.f,0.f};
+  memcpy(&sp,p,16);
+  record::vkCmdPushConstants(cmd,resources.layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(sp),&sp);
+  record::vkCmdDraw(cmd,3,1,0,0);
+ }
+#endif
  if(gamepadOverlay)overlay_draw(gamepadOverlay,cmd,format,extent,targetLinear,-1,whiteScale);
  if(overlay) {
   if (overlay == overlayDraw && overlayFrame.stereo_packed(stereo::frame.mode != stereo::Off, bool(stereoRight.scan))) {
