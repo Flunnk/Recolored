@@ -5,7 +5,7 @@
 <h1 align="center">Recolored — Paper Mario: Color Splash Recompiled</h1>
 
 <p align="center">
-  <strong>English</strong> | <a href="README.es.md">Español</a>
+  <strong>English</strong> | <a href="README.es.md">Español</a> | <a href="https://flunnk.github.io/Recolored/">Website</a>
 </p>
 
 <p align="center">

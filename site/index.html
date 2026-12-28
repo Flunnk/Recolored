@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recolored — Paper Mario: Color Splash Recompiled</title>
+  <meta name="description" content="Recolored is a native Windows x64 + Vulkan static recompilation of Paper Mario: Color Splash with 30–240+ FPS, HD interface, ultrawide support, single-screen controls, and save states">
+  <meta name="theme-color" content="#F7F3EA">
+  <link rel="canonical" href="https://flunnk.github.io/Recolored/">
+
+  <link rel="icon" href="assets/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://flunnk.github.io/Recolored/">
+  <meta property="og:title" content="Recolored — Paper Mario: Color Splash Recompiled">
+  <meta property="og:description" content="Native Windows x64 + Vulkan static recompilation port of Paper Mario: Color Splash with true 30–240+ FPS, HD interface, ultrawide Expand mode, single-screen controls, and save states">
+  <meta property="og:image" content="https://flunnk.github.io/Recolored/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:site_name" content="Recolored">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Recolored — Paper Mario: Color Splash Recompiled">
+  <meta name="twitter:description" content="Native Windows x64 + Vulkan static recompilation port of Paper Mario: Color Splash with true 30–240+ FPS, HD interface, ultrawide Expand mode, single-screen controls, and save states">
+  <meta name="twitter:image" content="https://flunnk.github.io/Recolored/assets/og-card.png">
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&display=swap">
+
+  <!-- Zero-FOUC theme bootstrap -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('recolored-theme');
+        var dark = saved === 'dark' || (saved !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', dark ? '#17151C' : '#F7F3EA');
+      } catch (e) {
+        document.documentElement.dataset.theme = 'light';
+      }
+    })();
+  </script>
+
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="top" class="top-anchor" aria-hidden="true"></div>
+  <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
+
+  <div class="paint-stripe" aria-hidden="true">
+    <span class="ps-red"></span>
+    <span class="ps-cyan"></span>
+    <span class="ps-yellow"></span>
+    <span class="ps-magenta"></span>
+    <span class="ps-green"></span>
+  </div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Recolored home" data-i18n-aria="nav.homeAria">
+        <picture class="brand-logo">
+          <source srcset="assets/logo.webp" type="image/webp">
+          <img src="assets/logo.png" alt="Recolored Huey emblem" width="36" height="36" data-i18n-alt="brand.logoAlt">
+        </picture>
+        <span class="brand-name">Recolored</span>
+      </a>
+
+      <nav class="site-nav" id="site-nav" aria-label="Primary navigation" data-i18n-aria="nav.primaryAria">
+        <a href="#features" data-nav-color="red" data-i18n="nav.features">Features</a>
+        <a href="#gallery" data-nav-color="cyan" data-i18n="nav.gallery">Gallery</a>
+        <a href="#quickstart" data-nav-color="yellow" data-i18n="nav.quickstart">Quick Start</a>
+        <a href="#faq" data-nav-color="green" data-i18n="nav.faq">FAQ</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="Language" data-i18n-aria="nav.langAria">
+          <button type="button" class="lang-btn is-active" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" data-lang="es" aria-pressed="false">ES</button>
+        </div>
+
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark mode" title="Switch to dark mode">
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+
+        <a class="icon-link" href="https://github.com/Flunnk/Recolored" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" data-i18n-aria="nav.githubAria">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/>
+            <path d="M9 18c-4.51 2-5-2-7-2"/>
+          </svg>
+        </a>
+
+        <button type="button" class="menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu" data-i18n-aria="nav.menuOpen">
+          <svg class="icon-open" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+          <svg class="icon-close" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <nav class="container mobile-nav" aria-label="Mobile navigation" data-i18n-aria="nav.mobileAria">
+        <a href="#features" data-nav-color="red" data-i18n="nav.features">Features</a>
+        <a href="#gallery" data-nav-color="cyan" data-i18n="nav.gallery">Gallery</a>
+        <a href="#quickstart" data-nav-color="yellow" data-i18n="nav.quickstart">Quick Start</a>
+        <a href="#faq" data-nav-color="green" data-i18n="nav.faq">FAQ</a>
+        <a href="https://github.com/Flunnk/Recolored" target="_blank" rel="noopener noreferrer" data-i18n="hero.githubLink">GitHub repository</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- 1. Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="hero-meta-line hero-enter" style="--delay: 0ms">
+            <span class="paint-meter" aria-hidden="true">
+              <span class="pm-tube"><span class="pm-fill pm-red"></span></span>
+              <span class="pm-tube"><span class="pm-fill pm-blue"></span></span>
+              <span class="pm-tube"><span class="pm-fill pm-yellow"></span></span>
+            </span>
+            <a class="version-link" id="version-badge" href="https://github.com/Flunnk/Recolored/releases/latest" target="_blank" rel="noopener noreferrer">v0.2.1-beta</a>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>Windows x64</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>Vulkan</span>
+          </p>
+
+          <h1 class="hero-title hero-enter" style="--delay: 50ms" data-i18n-html="hero.title">Paper Mario: <span class="title-highlight">Color Splash</span>, recompiled for PC</h1>
+          <p class="hero-subtitle hero-enter" style="--delay: 100ms" data-i18n="hero.subtitle">A native static recompilation with 30–240+ FPS, HD interface, ultrawide Expand mode, single-screen controls, and save states</p>
+
+          <div class="hero-ctas hero-enter" style="--delay: 150ms">
+            <a class="btn btn-primary" id="download-btn" href="https://github.com/Flunnk/Recolored/releases/latest" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12"/>
+                <path d="m7 10 5 5 5-5"/>
+                <path d="M5 19h14"/>
+              </svg>
+              <span class="btn-label-stack">
+                <span data-i18n="hero.downloadCta">Download for Windows x64</span>
+                <small id="download-meta">v0.2.1-beta · 38.6 MiB</small>
+              </span>
+            </a>
+
+            <a class="btn btn-secondary" href="https://recomplauncher.com" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="14" rx="2"/>
+                <path d="m10 9 5 2-5 2V9Z"/>
+                <path d="M8 21h8"/>
+              </svg>
+              <span data-i18n="hero.launcherCta">RecompLauncher</span>
+            </a>
+          </div>
+
+          <div class="hero-quiet-links hero-enter" style="--delay: 200ms">
+            <span class="quiet-links-group">
+              <a href="https://github.com/Flunnk/Recolored" target="_blank" rel="noopener noreferrer" data-i18n="hero.githubLink">GitHub repository</a>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <a id="checksums-link" href="https://github.com/Flunnk/Recolored/releases/download/v0.2.1-beta/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <a href="https://github.com/Flunnk/Recolored/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MPL-2.0</a>
+            </span>
+            <span class="quiet-legal-note" data-i18n="hero.gameNotice">Own legal copy required (CNFE01 / CNFP01 + v16)</span>
+          </div>
+        </div>
+
+        <!-- Auto-Rotating 8s Battle Card Deck -->
+        <div class="hero-visual hero-enter" style="--delay: 120ms">
+          <div class="hero-deck" id="hero-deck" data-slide-color="red" aria-roledescription="carousel" aria-label="Featured screenshots" data-i18n-aria="deck.aria">
+            <div class="deck-stage">
+              <div class="deck-peek deck-peek-2" aria-hidden="true"></div>
+              <div class="deck-peek deck-peek-1" aria-hidden="true"></div>
+
+              <button type="button" class="deck-card" id="deck-card" aria-label="View full-size title screen screenshot" data-i18n-aria="hero.shotAria">
+                <div class="deck-media">
+                  <img id="deck-img" class="deck-img" src="assets/shot-title.webp" alt="Paper Mario: Color Splash title screen papercraft diorama running at 120 FPS in Recolored" width="1600" height="900" fetchpriority="high" decoding="async" data-i18n-alt="gallery.items.0.alt">
+                  <img id="deck-ghost" class="deck-ghost" src="assets/shot-title.webp" alt="" width="1600" height="900" aria-hidden="true">
+                  <span class="deck-zoom-badge" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M15 3h6v6"/>
+                      <path d="M9 21H3v-6"/>
+                      <path d="m21 3-7 7"/>
+                      <path d="m3 21 7-7"/>
+                    </svg>
+                  </span>
+                </div>
+                <span class="deck-caption-bar">
+                  <span class="deck-cap-text">
+                    <strong id="deck-title">Title Screen Diorama</strong>
+                    <span id="deck-caption">Crisp papercraft title screen running at native 120 FPS with HD interface</span>
+                  </span>
+                  <span class="deck-index-tag" id="deck-index-tag">1 / 5</span>
+                </span>
+              </button>
+            </div>
+
+            <div class="deck-controls">
+              <div class="deck-progress" aria-hidden="true">
+                <span class="deck-progress-fill" id="deck-progress-fill"></span>
+              </div>
+              <div class="deck-bar-row">
+                <div class="deck-pips" role="group" aria-label="Choose featured screenshot" data-i18n-aria="deck.pipsAria">
+                  <button type="button" class="deck-pip is-active" data-deck-index="0" aria-label="Screenshot 1" aria-current="true"></button>
+                  <button type="button" class="deck-pip" data-deck-index="1" aria-label="Screenshot 2"></button>
+                  <button type="button" class="deck-pip" data-deck-index="2" aria-label="Screenshot 3"></button>
+                  <button type="button" class="deck-pip" data-deck-index="3" aria-label="Screenshot 4"></button>
+                  <button type="button" class="deck-pip" data-deck-index="4" aria-label="Screenshot 5"></button>
+                </div>
+                <div class="deck-nav-btns">
+                  <button type="button" class="deck-nav-btn" id="deck-prev" aria-label="Previous screenshot" data-i18n-aria="lightbox.prev">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m15 18-6-6 6-6"/>
+                    </svg>
+                  </button>
+                  <button type="button" class="deck-nav-btn" id="deck-next" aria-label="Next screenshot" data-i18n-aria="lightbox.next">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m9 18 6-6-6-6"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="container">
+        <dl class="hero-strip reveal">
+          <div class="strip-item strip-red">
+            <dt data-i18n="strip.fpsLabel">Framerate</dt>
+            <dd>30–240+ FPS</dd>
+          </div>
+          <div class="strip-item strip-cyan">
+            <dt data-i18n="strip.displayLabel">Display</dt>
+            <dd data-i18n="strip.displayValue">Up to 4K · 21:9</dd>
+          </div>
+          <div class="strip-item strip-magenta">
+            <dt data-i18n="strip.statesLabel">Save states</dt>
+            <dd data-i18n="strip.statesValue">5 slots (USA)</dd>
+          </div>
+          <div class="strip-item strip-green">
+            <dt data-i18n="strip.setupLabel">Game input</dt>
+            <dd data-i18n="strip.setupValue">.wua &amp; Loadiine</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- 2. Key Features -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker" data-i18n="features.kicker">Key features</span>
+          <h2 class="section-title" data-i18n="features.title">Built for smooth, crisp single-screen play</h2>
+          <p class="section-lead" data-i18n="features.lead">Tuned for modern monitors, controllers, and high frame rates while preserving the original Wii U feel</p>
+        </div>
+
+        <div class="features-grid">
+          <article class="card feature-card feature-lead card-red reveal">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 14 16 8"/>
+                  <path d="M3.34 19a10 10 0 1 1 17.32 0"/>
+                  <circle cx="12" cy="14" r="1.2"/>
+                </svg>
+              </span>
+              <span class="feature-meta">30–240+ FPS · Auto</span>
+            </div>
+            <h3 data-i18n="features.f1.title">Native High Framerate</h3>
+            <p data-i18n="features.f1.body">Run on the game's real clock without blend ghosting across 30, 60, 90, 120, 180, 240, Auto, or Unlocked FPS, plus legacy 30 Hz + Blend mode if you prefer.</p>
+          </article>
+
+          <article class="card feature-card feature-lead card-cyan reveal">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="4" width="20" height="14" rx="2"/>
+                  <path d="M8 21h8"/>
+                  <path d="M12 18v3"/>
+                  <path d="m7 12 3-3 3 3 4-4"/>
+                </svg>
+              </span>
+              <span class="feature-meta">16:10 · 21:9 · 2× UI</span>
+            </div>
+            <h3 data-i18n="features.f2.title">Visual &amp; Display Upgrades</h3>
+            <p data-i18n="features.f2.body">Scale up to 4K with Dynamic Resolution targeting your chosen FPS, independent shadows (1×–3×), 2× HD Interface textures, and Ultrawide Expand without stretching the UI.</p>
+          </article>
+
+          <article class="card feature-card card-yellow reveal">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="7" width="20" height="11" rx="5"/>
+                  <path d="M7 12.5h4"/>
+                  <path d="M9 10.5v4"/>
+                  <circle cx="15.5" cy="11.5" r=".7" fill="currentColor"/>
+                  <circle cx="17.5" cy="13.5" r=".7" fill="currentColor"/>
+                </svg>
+              </span>
+            </div>
+            <h3 data-i18n="features.f3.title">Single-Screen Controls</h3>
+            <p data-i18n="features.f3.body">Full gamepad support in battles, menus, shops, museum, and cutouts with adaptive prompts, on-screen enemy dialogue, and auto-hiding hybrid mouse touch.</p>
+          </article>
+
+          <article class="card feature-card card-magenta reveal">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/>
+                  <path d="M17 21v-8H7v8"/>
+                  <path d="M7 3v5h8"/>
+                </svg>
+              </span>
+              <span class="feature-meta" data-i18n="features.f4.tag">USA CNFE01</span>
+            </div>
+            <h3 data-i18n="features.f4.title">Save States</h3>
+            <p data-i18n="features.f4.body">Five full-state slots with automatic backups, preserved paint colors, cross-build compatibility, and direct loading from the Title Screen.</p>
+          </article>
+
+          <article class="card feature-card card-green reveal">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/>
+                  <path d="M1 14h6M9 8h6M17 16h6"/>
+                </svg>
+              </span>
+              <span class="feature-meta" data-i18n="features.f5.tag">F1 → QoL</span>
+            </div>
+            <h3 data-i18n="features.f5.title">QoL Tab &amp; Optional Cheats</h3>
+            <p data-i18n="features.f5.body">Fast battle card menu, recover unused cards, smart 99-card swap, instant dialogue, and skip intro. Optional cheats (First Strike Wins, Replicas as Real, Full Shop, Free Spin, Scraps 2×–10×) stay off by default.</p>
+          </article>
+
+          <article class="card feature-card card-orange reveal">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m7.5 4.27 9 5.15"/>
+                  <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+                  <path d="m3.3 7 8.7 5 8.7-5"/>
+                  <path d="M12 22V12"/>
+                </svg>
+              </span>
+              <span class="feature-meta">.wua · Loadiine</span>
+            </div>
+            <h3 data-i18n="features.f6.title">Easy Setup &amp; RecompLauncher</h3>
+            <p data-i18n="features.f6.body">Pick a Cemu .wua archive or extracted Loadiine folder with no keys needed. RecompLauncher handles setup, live progress, settings, and save backups.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Screenshot Gallery -->
+    <section class="section section-kraft" id="gallery">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker" data-i18n="gallery.kicker">Screenshots</span>
+          <h2 class="section-title" data-i18n="gallery.title">Running natively on Windows x64</h2>
+          <p class="section-lead" data-i18n="gallery.lead">Select any screenshot to inspect it full-size with keyboard navigation</p>
+        </div>
+
+        <div class="gallery-grid">
+          <button type="button" class="shot-card shot-featured reveal" data-lightbox-index="0">
+            <div class="shot-frame">
+              <img src="assets/shot-title.webp" alt="Paper Mario: Color Splash title screen papercraft diorama running at 120 FPS in Recolored" width="1600" height="900" loading="lazy" decoding="async" data-i18n-alt="gallery.items.0.alt">
+              <span class="shot-zoom" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+              </span>
+            </div>
+            <div class="shot-meta">
+              <strong data-i18n="gallery.items.0.title">Title Screen Diorama</strong>
+              <span data-i18n="gallery.items.0.caption">Crisp papercraft title screen running at native 120 FPS with HD interface</span>
+            </div>
+          </button>
+
+          <button type="button" class="shot-card shot-featured reveal" data-lightbox-index="1">
+            <div class="shot-frame">
+              <img src="assets/shot-battle-action.webp" alt="Battle action command showing Excelente timing on a Koopa shell at 120 FPS" width="1600" height="900" loading="lazy" decoding="async" data-i18n-alt="gallery.items.1.alt">
+              <span class="shot-zoom" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+              </span>
+            </div>
+            <div class="shot-meta">
+              <strong data-i18n="gallery.items.1.title">Responsive Action Commands</strong>
+              <span data-i18n="gallery.items.1.caption">“Excelente” jump timing on a Koopa shell at full native 120 FPS</span>
+            </div>
+          </button>
+
+          <button type="button" class="shot-card reveal" data-lightbox-index="2">
+            <div class="shot-frame">
+              <img src="assets/shot-battle-cards.webp" alt="Single-screen battle card selection with adaptive controller prompts and on-screen enemy dialogue" width="1600" height="900" loading="lazy" decoding="async" data-i18n-alt="gallery.items.2.alt">
+              <span class="shot-zoom" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+              </span>
+            </div>
+            <div class="shot-meta">
+              <strong data-i18n="gallery.items.2.title">Single-Screen Card Selection</strong>
+              <span data-i18n="gallery.items.2.caption">Adaptive button prompts (ZL/ZR/A/Y/X) and on-screen enemy battle dialogue</span>
+            </div>
+          </button>
+
+          <button type="button" class="shot-card reveal" data-lightbox-index="3">
+            <div class="shot-frame">
+              <img src="assets/shot-world-map.webp" alt="Paper Mario: Color Splash papercraft world map at Cherry Lake running at 120 FPS" width="1600" height="900" loading="lazy" decoding="async" data-i18n-alt="gallery.items.3.alt">
+              <span class="shot-zoom" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+              </span>
+            </div>
+            <div class="shot-meta">
+              <strong data-i18n="gallery.items.3.title">Papercraft World Map</strong>
+              <span data-i18n="gallery.items.3.caption">Exploring Cherry Lake on the world map at smooth 120 FPS</span>
+            </div>
+          </button>
+
+          <button type="button" class="shot-card reveal" data-lightbox-index="4">
+            <div class="shot-frame">
+              <img src="assets/shot-f1-settings.webp" alt="Recolored F1 settings overlay displaying Native 120 FPS, HD interface, and 1.5x internal resolution" width="1600" height="900" loading="lazy" decoding="async" data-i18n-alt="gallery.items.4.alt">
+              <span class="shot-zoom" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+              </span>
+            </div>
+            <div class="shot-meta">
+              <strong data-i18n="gallery.items.4.title">In-Game F1 Settings Overlay</strong>
+              <span data-i18n="gallery.items.4.caption">Live controls for Native 120 FPS, HD interface, and 1.5× internal resolution</span>
+            </div>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Requirements & Quick Start -->
+    <section class="section" id="quickstart">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker" data-i18n="qs.kicker">Quick start</span>
+          <h2 class="section-title" data-i18n="qs.title">Requirements &amp; setup</h2>
+          <p class="section-lead" data-i18n="qs.lead">Get playing in a few minutes using your own legal copy of Paper Mario: Color Splash</p>
+        </div>
+
+        <div class="req-grid">
+          <div class="card req-card reveal">
+            <span class="req-mono">OS · x64</span>
+            <h3 data-i18n="qs.req1.title">Windows 10 / 11 x64</h3>
+            <p data-i18n="qs.req1.body">64-bit desktop operating system with a writable folder for game data and saves.</p>
+          </div>
+
+          <div class="card req-card reveal">
+            <span class="req-mono">GPU · Vulkan</span>
+            <h3 data-i18n="qs.req2.title">Vulkan GPU &amp; drivers</h3>
+            <p data-i18n="qs.req2.body">A Vulkan-capable graphics card with up-to-date drivers installed.</p>
+          </div>
+
+          <div class="card req-card reveal">
+            <span class="req-mono">~10 GiB</span>
+            <h3 data-i18n="qs.req3.title">Free disk space</h3>
+            <p data-i18n="qs.req3.body">Needed during initial local build; the temporary compiler is removed automatically afterward.</p>
+          </div>
+
+          <div class="card req-card reveal">
+            <span class="req-mono">CNFE01 · CNFP01</span>
+            <h3 data-i18n="qs.req4.title">Your legal game copy</h3>
+            <p data-i18n-html="qs.req4.body">USA <code>CNFE01</code> or EUR <code>CNFP01</code> with update v16, as a Cemu <code>.wua</code> or Loadiine folder.</p>
+          </div>
+        </div>
+
+        <div class="setup-panel card reveal">
+          <div class="tablist" role="tablist" aria-label="Installation method" data-i18n-aria="qs.tabsAria">
+            <button type="button" role="tab" id="tab-launcher" class="tab-btn is-active" aria-selected="true" aria-controls="panel-launcher">
+              <span data-i18n="qs.tabLauncher">RecompLauncher</span>
+              <span class="tab-note" data-i18n="qs.recommended">Recommended</span>
+            </button>
+            <button type="button" role="tab" id="tab-standalone" class="tab-btn" aria-selected="false" aria-controls="panel-standalone" tabindex="-1">
+              <span data-i18n="qs.tabStandalone">Standalone Installer</span>
+            </button>
+          </div>
+
+          <div class="tab-panel is-visible" id="panel-launcher" role="tabpanel" aria-labelledby="tab-launcher">
+            <ol class="steps-list">
+              <li>
+                <span class="step-num">1</span>
+                <div>
+                  <h4 data-i18n="qs.launcher.s1.title">Install or open RecompLauncher</h4>
+                  <p data-i18n-html="qs.launcher.s1.body">Get <a href="https://recomplauncher.com" target="_blank" rel="noopener noreferrer">RecompLauncher</a> and select <strong>Recolored</strong> from the library.</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-num">2</span>
+                <div>
+                  <h4 data-i18n="qs.launcher.s2.title">Point to your game copy</h4>
+                  <p data-i18n-html="qs.launcher.s2.body">Pick your Cemu <code>.wua</code> archive or extracted Loadiine folder (USA <code>CNFE01</code> or EUR <code>CNFP01</code>). Easy Setup validates and builds in the background with live progress.</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-num">3</span>
+                <div>
+                  <h4 data-i18n="qs.launcher.s3.title">Configure &amp; Play</h4>
+                  <p data-i18n="qs.launcher.s3.body">Adjust display, framerate, and QoL options right inside the launcher, with isolated game data, playtime tracking, and automatic save backups.</p>
+                </div>
+              </li>
+            </ol>
+          </div>
+
+          <div class="tab-panel" id="panel-standalone" role="tabpanel" aria-labelledby="tab-standalone" hidden>
+            <ol class="steps-list">
+              <li>
+                <span class="step-num">1</span>
+                <div>
+                  <h4 data-i18n="qs.standalone.s1.title">Download &amp; extract the ZIP</h4>
+                  <p data-i18n-html="qs.standalone.s1.body">Download the Windows x64 ZIP (and optionally verify it with <code>SHA256SUMS.txt</code>). Extract the entire archive into a writable folder.</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-num">2</span>
+                <div>
+                  <h4 data-i18n="qs.standalone.s2.title">Run the launcher &amp; select your game</h4>
+                  <p data-i18n-html="qs.standalone.s2.body">Open <strong>Paper Mario Color Splash Recompiled.exe</strong> and choose either your extracted Loadiine folder or a Cemu <code>.wua</code> archive.</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-num">3</span>
+                <div>
+                  <h4 data-i18n="qs.standalone.s3.title">Let the local build finish</h4>
+                  <p data-i18n-html="qs.standalone.s3.body">Setup copies verified files into <code>data-pmcs/game/</code>, temporarily downloads the compiler (~182 MiB), compiles locally (several minutes), and cleans up temporary files afterward.</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-num">4</span>
+                <div>
+                  <h4 data-i18n="qs.standalone.s4.title">Select Play</h4>
+                  <p data-i18n-html="qs.standalone.s4.body">Once confirmed working, you can remove your original extracted dump. Keep <code>data-pmcs/</code> to preserve your game files, saves, and settings.</p>
+                </div>
+              </li>
+            </ol>
+
+            <div class="update-callout">
+              <strong data-i18n="qs.update.title">Updating to a newer release</strong>
+              <p data-i18n-html="qs.update.body">Close the game, extract the new ZIP into an empty folder, and copy your entire <code>data-pmcs/</code> folder into it. Hold <kbd>Shift</kbd> while opening the new launcher and choose <strong>Update to this release</strong>. Keep your previous folder until your saves load cleanly.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="controls-bar card reveal">
+          <div class="controls-head">
+            <h3 data-i18n="controls.title">Controls quick reference</h3>
+            <span class="controls-sub" data-i18n="controls.sub">Single-screen ready out of the box</span>
+          </div>
+          <div class="controls-grid">
+            <div class="ctrl-item">
+              <span class="ctrl-keys"><kbd>F1</kbd> <span class="key-or">/</span> <kbd>Esc</kbd></span>
+              <span class="ctrl-desc" data-i18n="controls.c1">Settings overlay (FPS, Graphics, Controls, QoL)</span>
+            </div>
+            <div class="ctrl-item">
+              <span class="ctrl-keys"><kbd>+</kbd></span>
+              <span class="ctrl-desc" data-i18n="controls.c2">Pause / Status menu (instant, cursor-free tabs)</span>
+            </div>
+            <div class="ctrl-item">
+              <span class="ctrl-keys"><kbd>R</kbd> <span class="key-or">/</span> <kbd>A</kbd></span>
+              <span class="ctrl-desc" data-i18n="controls.c3">Advance Card Ready, Color Ready &amp; Flick launch</span>
+            </div>
+            <div class="ctrl-item">
+              <span class="ctrl-keys" data-i18n-html="controls.c4Key"><kbd>Mouse</kbd></span>
+              <span class="ctrl-desc" data-i18n="controls.c4">Direct GamePad touch (cursor hides after 2 s)</span>
+            </div>
+            <div class="ctrl-item">
+              <span class="ctrl-keys"><kbd>Shift</kbd>+<kbd>F1–F5</kbd></span>
+              <span class="ctrl-desc" data-i18n="controls.c5">Save state to slots 1–5 (USA, field only)</span>
+            </div>
+            <div class="ctrl-item">
+              <span class="ctrl-keys"><kbd>F6</kbd> <span class="key-or">/</span> <kbd>F2–F5</kbd></span>
+              <span class="ctrl-desc" data-i18n="controls.c6">Load slot 1 / slots 2–5 (title screen or same area)</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Beta Status & FAQ -->
+    <section class="section section-kraft" id="faq">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker" data-i18n="beta.kicker">Transparency</span>
+          <h2 class="section-title" data-i18n="beta.title">Beta status &amp; FAQ</h2>
+          <p class="section-lead" data-i18n="beta.lead">What has been thoroughly verified today and what still needs community playtesting</p>
+        </div>
+
+        <div class="status-grid">
+          <div class="card status-card card-green reveal">
+            <h3 class="status-heading"><span class="status-dot dot-good" aria-hidden="true"></span><span data-i18n="beta.good.title">Well-tested</span></h3>
+            <ul class="status-list">
+              <li data-i18n="beta.good.i1">Opening areas, Port Prisma, Red &amp; Yellow areas, and early battles</li>
+              <li data-i18n="beta.good.i2">Native 60–240+ FPS action commands, card painting, and UI timing</li>
+              <li data-i18n="beta.good.i3">Single-screen controls, adaptive button prompts, and pause menu redesign</li>
+              <li data-i18n="beta.good.i4">HD interface, independent shadows, Ultrawide Expand, and sun glare fix</li>
+            </ul>
+          </div>
+
+          <div class="card status-card card-yellow reveal">
+            <h3 class="status-heading"><span class="status-dot dot-wip" aria-hidden="true"></span><span data-i18n="beta.wip.title">Still needs testing</span></h3>
+            <ul class="status-list">
+              <li data-i18n="beta.wip.i1">Boss battles, Thing cards, late-game Cutouts, and minigames at 60–240+ FPS</li>
+              <li data-i18n="beta.wip.i2">Save states are limited to interactive field play (not battles or cutscenes)</li>
+              <li data-i18n="beta.wip.i3">Some field timing fixes (? blocks, Kiwano Temple, Draggadon) need wider verification</li>
+              <li data-i18n="beta.wip.i4">Rare partial unpainted enemy surface case after loading a save state</li>
+            </ul>
+          </div>
+
+          <div class="card status-card card-cyan reveal">
+            <h3 data-i18n="beta.region.title">USA vs EUR support</h3>
+            <table class="region-table">
+              <thead>
+                <tr>
+                  <th data-i18n="beta.region.colFeature">Feature</th>
+                  <th>USA<br><small>CNFE01</small></th>
+                  <th>EUR<br><small>CNFP01</small></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-i18n="beta.region.r1">Gameplay &amp; High FPS</td>
+                  <td class="yes" data-i18n="common.yes">Yes</td>
+                  <td class="yes" data-i18n="common.yes">Yes</td>
+                </tr>
+                <tr>
+                  <td data-i18n="beta.region.r2">HD UI &amp; Ultrawide</td>
+                  <td class="yes" data-i18n="common.yes">Yes</td>
+                  <td class="yes" data-i18n="common.yes">Yes</td>
+                </tr>
+                <tr>
+                  <td data-i18n="beta.region.r3">.wua &amp; Loadiine setup</td>
+                  <td class="yes" data-i18n="common.yes">Yes</td>
+                  <td class="yes" data-i18n="common.yes">Yes</td>
+                </tr>
+                <tr>
+                  <td data-i18n="beta.region.r4">Save States (5 slots)</td>
+                  <td class="yes" data-i18n="common.yes">Yes</td>
+                  <td class="limited" data-i18n="beta.region.usaOnly">USA only</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item reveal">
+            <summary data-i18n="faq.q1.q">Are game files included in the download?</summary>
+            <div class="faq-body">
+              <p data-i18n="faq.q1.a">No. Recolored contains no copyrighted Nintendo game files, ROMs, keys, shader caches, or compiled game executables. You must supply your own legally dumped copy of Paper Mario: Color Splash to build and run the game locally.</p>
+            </div>
+          </details>
+
+          <details class="faq-item reveal">
+            <summary data-i18n="faq.q2.q">Which game formats and regions are supported?</summary>
+            <div class="faq-body">
+              <p data-i18n-html="faq.q2.a">Both USA (<code>CNFE01</code>) and EUR (<code>CNFP01</code>) copies are supported, either as a Cemu <code>.wua</code> archive (with bundled v16 update merged automatically) or as an extracted Loadiine folder containing <code>code/main.rpx</code>, <code>content/</code>, and <code>meta/meta.xml</code> (updated to v16). No console keys are required.</p>
+            </div>
+          </details>
+
+          <details class="faq-item reveal">
+            <summary data-i18n="faq.q3.q">Why does first-time setup need ~10 GiB and take several minutes?</summary>
+            <div class="faq-body">
+              <p data-i18n="faq.q3.a">Recolored performs static recompilation on your own PC instead of shipping copyrighted binaries. Setup copies and verifies your game data, temporarily downloads the LLVM-MinGW compiler (~182 MiB), compiles the game natively, and removes the temporary compiler and build artifacts automatically once finished.</p>
+            </div>
+          </details>
+
+          <details class="faq-item reveal">
+            <summary data-i18n="faq.q4.q">What are the Vulkan compatibility profiles (Automatic / Performance / Safe)?</summary>
+            <div class="faq-body">
+              <p data-i18n-html="faq.q4.a">Available under <strong>F1 → Graphics → GPU (Vulkan) → Vulkan compatibility</strong> (restart required). <strong>Automatic</strong> (default) disables vertex reuse only on NVIDIA GPUs while keeping async compilation active. <strong>Performance</strong> keeps standard settings on every GPU. <strong>Safe</strong> applies conservative defaults on any GPU for troubleshooting crashes or driver issues (note: it can lower FPS and affect external overlays).</p>
+            </div>
+          </details>
+
+          <details class="faq-item reveal">
+            <summary data-i18n="faq.q5.q">How do I update without losing my saves?</summary>
+            <div class="faq-body">
+              <p data-i18n-html="faq.q5.a">With RecompLauncher, simply update from the launcher — your data and save backups stay managed automatically. For standalone installs, close the game, extract the new ZIP into an empty folder, copy your entire <code>data-pmcs/</code> folder over, hold <kbd>Shift</kbd> while opening the launcher, and choose <strong>Update to this release</strong>.</p>
+            </div>
+          </details>
+
+          <details class="faq-item reveal">
+            <summary data-i18n="faq.q6.q">Which operating systems are supported?</summary>
+            <div class="faq-body">
+              <p data-i18n="faq.q6.a">Official prebuilt packages target Windows 10 and Windows 11 (x64) with a Vulkan-capable GPU and current drivers. Linux and macOS builds are not officially packaged in this beta.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 6. Legal Notice & Credits -->
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <div class="footer-logo-row">
+          <picture class="brand-logo">
+            <source srcset="assets/logo.webp" type="image/webp">
+            <img src="assets/logo.png" alt="Recolored logo" width="36" height="36" loading="lazy" data-i18n-alt="brand.logoAlt">
+          </picture>
+          <div>
+            <strong class="brand-name">Recolored</strong>
+            <div class="footer-license">MPL-2.0 · Open Source</div>
+          </div>
+        </div>
+        <p class="legal-text" data-i18n="footer.disclaimer">No copyrighted Nintendo files, ROMs, keys, or compiled game executables are distributed by this project. Recolored is an independent, non-commercial preservation and compatibility effort licensed under MPL-2.0 and is not affiliated with Nintendo. Paper Mario: Color Splash is a trademark of Nintendo.</p>
+      </div>
+
+      <div class="footer-col">
+        <h3 data-i18n="footer.creditsTitle">Credits &amp; Upstream</h3>
+        <ul>
+          <li><a href="https://github.com/Flunnk" target="_blank" rel="noopener noreferrer">Flunnk</a> — <span data-i18n="footer.roleMaintainer">Recolored</span></li>
+          <li><a href="https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp" target="_blank" rel="noopener noreferrer">ZeldaWWHDRecomp</a> — <span data-i18n="footer.roleEngine">Core engine</span></li>
+          <li><a href="https://github.com/Kaito-Shirakumo/Project-Lumen-Etherion" target="_blank" rel="noopener noreferrer">Kaito-Shirakumo</a> — Project-Lumen-Etherion</li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3 data-i18n="footer.linksTitle">Project &amp; Libraries</h3>
+        <ul>
+          <li><a href="https://github.com/Flunnk/Recolored" target="_blank" rel="noopener noreferrer" data-i18n="hero.githubLink">GitHub repository</a></li>
+          <li><a href="https://github.com/Flunnk/Recolored/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="footer.releases">Latest release</a></li>
+          <li><a href="https://recomplauncher.com" target="_blank" rel="noopener noreferrer">RecompLauncher</a></li>
+          <li><a href="https://github.com/Flunnk/Recolored/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footer.licenseLink">MPL-2.0 License</a></li>
+        </ul>
+        <p class="third-party" data-i18n="footer.libs">Built with SDL3, Dear ImGui, LZ4, xxHash, Vulkan, glslang, and llvm-mingw.</p>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Accessible Screenshot Lightbox -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" hidden>
+    <div class="lightbox-backdrop" data-lightbox-close></div>
+    <div class="lightbox-dialog">
+      <div class="lightbox-toolbar">
+        <span class="lightbox-counter" id="lightbox-counter">1 / 5</span>
+        <button type="button" class="lightbox-btn lightbox-close" id="lightbox-close" aria-label="Close gallery" data-i18n-aria="lightbox.close">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="lightbox-stage">
+        <button type="button" class="lightbox-btn lightbox-nav lightbox-prev" id="lightbox-prev" aria-label="Previous screenshot" data-i18n-aria="lightbox.prev">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m15 18-6-6 6-6"/>
+          </svg>
+        </button>
+
+        <figure class="lightbox-figure">
+          <img id="lightbox-img" src="assets/shot-title.webp" alt="" width="1600" height="900">
+          <figcaption>
+            <strong id="lightbox-title">Title Screen Diorama</strong>
+            <span id="lightbox-caption">Crisp papercraft title screen running at native 120 FPS with HD interface</span>
+          </figcaption>
+        </figure>
+
+        <button type="button" class="lightbox-btn lightbox-nav lightbox-next" id="lightbox-next" aria-label="Next screenshot" data-i18n-aria="lightbox.next">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 18 6-6-6-6"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
