@@ -41,6 +41,10 @@ class PortableTests(unittest.TestCase):
             self.assertEqual({n for n in names if n.endswith("/sdk_support.a")}, {shared})
             self.assertEqual({n for n in names if Path(n).name == "SDL3.dll"}, {"SDL3.dll"})
             self.assertIn("sdk/runtime/libusb-1.0.dll", names)
+            self.assertIn("recomplauncher.json", names)
+            rl = json.loads(z.read("recomplauncher.json"))
+            self.assertEqual(rl["format"], 1)
+            self.assertEqual(rl["repo"], "Flunnk/Recolored")
             for args in sdk["regions"].values():
                 self.assertEqual(args.count(shared), 1)
                 self.assertEqual(args.count("{gamecode}"), 1)

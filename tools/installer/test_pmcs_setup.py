@@ -14,7 +14,8 @@ import unittest
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
-from pmcs_setup import EXE, cached_compiler, compiler_storage, install, remove_cached_compiler, validate, wizard
+from pmcs_setup import (EXE, cached_compiler, compiler_storage, install, prepare,
+                        remove_cached_compiler, remove_leftovers, validate, wizard)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recomp"))
 import builds
@@ -240,6 +241,85 @@ class CompilerCleanupTests(unittest.TestCase):
         self.assertTrue(remove_cached_compiler(self.data, self.name))
         self.assertTrue(partial.exists())
         self.assertEqual(compiler_storage(self.data, self.name, self.data / "work"), self.data)
+
+
+class PrepareTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.gettempdir()) / ("pmcs-prep-" + uuid.uuid4().hex)
+        self.pkg = self.root / "pkg"
+        self.data = self.root / "data"
+        self.game = self.root / "game"
+        for d in (self.pkg / "sdk/pmcs/bin", self.game / "code", self.game / "content", self.game / "meta"):
+            d.mkdir(parents=True)
+        self.digest = hashlib.sha256(b"fixture").hexdigest()
+        (self.pkg / "sdk/manifest.json").write_text(json.dumps({"version": "v0.2.0-beta"}))
+        (self.pkg / "sdk/pmcs/rpx.sha256").write_text(self.digest)
+        (self.pkg / "sdk/pmcs" / EXE).write_bytes(b"runtime")
+        (self.game / "code/main.rpx").write_bytes(b"fixture")
+        (self.game / "content/file").write_bytes(b"data")
+        (self.game / "meta/meta.xml").write_text("<menu><title_id>000500001F600B00</title_id></menu>")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def test_prepare_wrong_input(self):
+        lines = []
+        rc = prepare(self.pkg, self.data, str(self.root / "missing"), say=lines.append)
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(line.startswith("wrong-input game ") for line in lines), lines)
+
+    def test_prepare_install_and_already_built_with_kept_copy(self):
+        lines = []
+        rc = prepare(self.pkg, self.data, str(self.game), say=lines.append)
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(lines[-1], "progress 1 Ready to play")
+        self.assertTrue((self.data / "install.json").is_file())
+        self.assertTrue((self.data / EXE).is_file())
+
+        # Repeat with original copy path -> fast path
+        lines2 = []
+        self.assertEqual(prepare(self.pkg, self.data, str(self.game), say=lines2.append), 0)
+        self.assertEqual(lines2[-1], "progress 1 Already built")
+
+        # Repeat with no --game argument (keeps_copy: true) -> fast path
+        shutil.rmtree(self.game)
+        lines3 = []
+        self.assertEqual(prepare(self.pkg, self.data, None, say=lines3.append), 0)
+        self.assertEqual(lines3[-1], "progress 1 Already built")
+
+    def test_prepare_cleans_cancelled_leftovers(self):
+        (self.data / "bin").mkdir(parents=True)
+        stale_tmp = self.data / ("a" * 32 + ".tmp")
+        stale_bin_tmp = self.data / "bin" / ("b" * 32 + ".tmp")
+        stale_build = self.data / "build-deadbeef"
+        keep_file = self.data / "save_keep.bin"
+        stale_tmp.write_bytes(b"x")
+        stale_bin_tmp.write_bytes(b"y")
+        stale_build.mkdir()
+        (stale_build / "part").write_bytes(b"z")
+        keep_file.write_bytes(b"ok")
+        remove_leftovers(self.data)
+        self.assertFalse(stale_tmp.exists())
+        self.assertFalse(stale_bin_tmp.exists())
+        self.assertFalse(stale_build.exists())
+        self.assertTrue(keep_file.exists())
+
+    def test_prepare_with_synthetic_wua(self):
+        import test_wua
+        region = builds.by_name("CNFE01")
+        wua_path = self.root / "game.wua"
+        meta = (f"<menu><title_id>{region.title_id}</title_id>"
+                "<title_version>16</title_version></menu>").encode()
+        zw = test_wua._ZWriter()
+        zw.add(f"{region.title_id}_v16/code/main.rpx", b"fixture")
+        zw.add(f"{region.title_id}_v16/meta/meta.xml", meta)
+        zw.add(f"{region.title_id}_v16/content/file", b"data")
+        wua_path.write_bytes(zw.finish())
+        lines = []
+        rc = prepare(self.pkg, self.data, str(wua_path), say=lines.append)
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(lines[-1], "progress 1 Ready to play")
+        lines2 = []
+        self.assertEqual(prepare(self.pkg, self.data, str(wua_path), say=lines2.append), 0)
+        self.assertEqual(lines2[-1], "progress 1 Already built")
 
 
 if __name__ == "__main__":

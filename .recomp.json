@@ -7,5 +7,5 @@
   "status": "playable",
   "targets": ["Windows"],
   "maintainers": ["Flunnk"],
-  "notes": "Recolored v0.2.0-beta — Windows x64 + Vulkan static recompilation of Paper Mario: Color Splash (CNFE01 USA & CNFP01 EUR), forked from Kaito-Shirakumo/Project-Lumen-Etherion (v1.0.0) and based on ZeldaWWHDRecomp."
+  "notes": "Recolored v0.2.1-beta — Windows x64 + Vulkan static recompilation of Paper Mario: Color Splash (CNFE01 USA & CNFP01 EUR), forked from Kaito-Shirakumo/Project-Lumen-Etherion (v1.0.0) and based on ZeldaWWHDRecomp."
 }

@@ -1,9 +1,11 @@
-"""Loadiine validation and installation for the local PMCS Windows build."""
+"""Loadiine and .wua validation and installation for the local PMCS Windows build."""
+import argparse
 import filecmp
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -15,6 +17,9 @@ import xml.etree.ElementTree as ET
 _INSTALLER_DIR = str(Path(__file__).resolve().parent)
 if _INSTALLER_DIR not in sys.path:
     sys.path.insert(0, _INSTALLER_DIR)
+_RECOMP_DIR = str(Path(__file__).resolve().parents[1] / "recomp")
+if _RECOMP_DIR not in sys.path:
+    sys.path.insert(0, _RECOMP_DIR)
 import wua  # noqa: E402
 
 TITLE_IDS = {"000500001F600B00", "000500001F600A00", "00050000101F6000", "00050000101F5F00"}
@@ -474,3 +479,225 @@ def wizard(pkg, data, emit, compiler=None):
             reply.update(ok=False, problem="invalid", message=str(error))
         emit(reply)
     return 0
+
+
+def lock(path):
+    """Hold an OS-enforced non-blocking lock on path until this process exits."""
+    file = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        file.close()
+        return None
+    return file
+
+
+def remove_leftovers(data):
+    """Remove unfinished *.tmp files and build-* directories left by cancelled runs."""
+    for folder in (data, data / "bin"):
+        if not folder.is_dir():
+            continue
+        for path in folder.glob("*.tmp"):
+            if re.fullmatch(r"[0-9a-f]{32}\.tmp", path.name):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    if data.is_dir():
+        for entry in data.glob("build-*"):
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+
+
+def _source_matches_installed(game, installed_rpx, use_wua, arc):
+    if not installed_rpx.is_file():
+        return False
+    if game == installed_rpx.parent.parent:
+        return True
+    if use_wua and arc is not None:
+        rpx_bytes = arc.read_file_bytes("code/main.rpx")
+        if rpx_bytes is None:
+            return False
+        return hashlib.sha256(rpx_bytes).hexdigest() == hashlib.sha256(installed_rpx.read_bytes()).hexdigest()
+    src_rpx = game / "code/main.rpx"
+    return src_rpx.is_file() and filecmp.cmp(src_rpx, installed_rpx, shallow=False)
+
+
+def prepare(pkg, data, game_path=None, *, say=print, compiler=None):
+    """Windowless setup entry point for RecompLauncher (recomplauncher.json).
+
+    Prints UTF-8 ``progress <0-1> <text>`` lines (or ``wrong-input game <reason>`` on bad input)
+    and returns 0 when the game is ready.
+    """
+    pkg, data = Path(pkg).resolve(), Path(data).resolve()
+    package = pkg / "sdk/pmcs"
+    held = None
+    last_progress = [0.0]
+
+    def progress(value, text):
+        p = max(last_progress[0], min(0.99, float(value)))
+        last_progress[0] = p
+        say(f"progress {p:.2f} {text}")
+
+    try:
+        manifest = json.loads((pkg / "sdk/manifest.json").read_text(encoding="utf-8"))
+        version = manifest["version"]
+        portable_build = "regions" in manifest
+        digest = None if portable_build else (package / "rpx.sha256").read_text(encoding="utf-8").strip()
+        if not portable_build and not (package / EXE).is_file():
+            raise ValueError(f"Missing {EXE} in sdk/pmcs. Unzip the release again.")
+    except (OSError, ValueError, KeyError) as error:
+        say(str(error))
+        return 1
+
+    try:
+        data.mkdir(parents=True, exist_ok=True)
+        held = lock(data / "prepare.lock")
+        if held is None:
+            say("Another setup is already running in this folder.")
+            return 1
+        remove_leftovers(data)
+        progress(0.02, "Checking your game copy")
+
+        arc = None
+        use_wua = False
+        rebuilding_kept_copy = not game_path
+        if rebuilding_kept_copy:
+            kept = data / GAME
+            if not kept.is_dir():
+                say("wrong-input game Could not find your previously copied game files. "
+                    "Pick your .wua archive or extracted Paper Mario: Color Splash folder again.")
+                return 1
+            try:
+                game, tid = validate(kept, digest)
+            except (OSError, ValueError, ET.ParseError) as error:
+                say(f"wrong-input game {error}")
+                return 1
+        else:
+            use_wua = wua.is_wua_file(game_path)
+            try:
+                if use_wua:
+                    game, tid, arc = validate_wua(game_path, digest)
+                else:
+                    game, tid = validate(game_path, digest)
+            except ET.ParseError:
+                say("wrong-input game The game's meta.xml or app.xml cannot be read. Dump the game again.")
+                return 1
+            except (OSError, ValueError) as error:
+                say(f"wrong-input game {error}")
+                return 1
+
+        installed_exe = data / EXE
+        installed_rpx = data / GAME / "code/main.rpx"
+        try:
+            current = json.loads((data / "install.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            current = None
+
+        if (isinstance(current, dict) and current.get("version") == version and current.get("exe") == EXE
+                and current.get("game_dir") == GAME and current.get("title_id") == tid
+                and installed_exe.is_file() and _source_matches_installed(game, installed_rpx, use_wua, arc)):
+            say("progress 1 Already built")
+            return 0
+
+        # Remove install.json before writing so a cancelled build never looks finished.
+        (data / "install.json").unlink(missing_ok=True)
+
+        ranges = {
+            "extract": (0.05, 0.30, "Extracting and verifying .wua archive"),
+            "copy": (0.05, 0.30, "Copying and verifying game files"),
+            "compiler": (0.30, 0.45, "Preparing LLVM-MinGW compiler"),
+            "translate": (0.45, 0.55, "Translating main.rpx"),
+            "compile": (0.55, 0.90, "Compiling game code"),
+            "app": (0.90, 0.96, "Linking and verifying Recolored"),
+            "cleanup": (0.96, 0.99, "Cleaning up build files"),
+        }
+        active_step = ["extract" if use_wua else "copy"]
+
+        def emit(event):
+            kind = event.get("event")
+            if kind == "step":
+                sid = event.get("id", "")
+                active_step[0] = sid
+                if sid in ranges:
+                    progress(ranges[sid][0], ranges[sid][2])
+            elif kind == "progress":
+                sid = active_step[0]
+                lo, hi, label = ranges.get(sid, (last_progress[0], 0.99, "Working"))
+                total = max(int(event.get("total", 1)), 1)
+                frac = max(0.0, min(1.0, float(event.get("done", 0)) / total))
+                detail = event.get("detail") or f"{int(frac * 100)}%"
+                progress(lo + (hi - lo) * frac, f"{label} ({detail})")
+
+        if compiler is None and portable_build:
+            import setup as main_setup
+
+            class _GuiBridge:
+                def emit(self, event):
+                    kind = event.get("event")
+                    if kind == "progress":
+                        total = max(int(event.get("total", 1)), 1)
+                        frac = max(0.0, min(1.0, float(event.get("done", 0)) / total))
+                        detail = event.get("detail") or f"{int(frac * 100)}%"
+                        label = event.get("label") or "Preparing LLVM-MinGW compiler"
+                        progress(0.30 + 0.15 * frac, f"{label} ({detail})")
+                    elif kind == "log" and event.get("text"):
+                        progress(max(last_progress[0], 0.30), str(event["text"]))
+
+            def compiler(name, target):
+                prev_gui = main_setup.GUI
+                main_setup.GUI = _GuiBridge()
+                try:
+                    return Path(main_setup.get_toolchain(name, str(target), main_setup.UI(False)).cc[0]).parent
+                except main_setup.SetupError as error:
+                    raise ValueError(str(error).replace("Wind Waker HD", "Recolored")) from error
+                finally:
+                    main_setup.GUI = prev_gui
+
+        install(
+            pkg if portable_build else package,
+            data,
+            game,
+            tid,
+            version,
+            digest=digest,
+            emit=emit,
+            manifest=manifest if portable_build else None,
+            compiler=compiler,
+        )
+        say("progress 1 Ready to play")
+        return 0
+    except (OSError, ValueError, ET.ParseError) as error:
+        say(str(error))
+        return 1
+    finally:
+        if held is not None:
+            held.close()
+
+
+def _cli_main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", line_buffering=True)
+    parser = argparse.ArgumentParser(description="Prepare Paper Mario: Color Splash Recompiled.")
+    parser.add_argument("--prepare", action="store_true", help="Run windowless setup for RecompLauncher.")
+    parser.add_argument("--game", default="", help="Path to a .wua archive or extracted Loadiine folder.")
+    parser.add_argument("--data-dir", default="", help="Destination data folder.")
+    args, _ = parser.parse_known_args(argv)
+    if not args.prepare:
+        parser.print_help()
+        return 2
+    pkg = Path(__file__).resolve().parents[2]
+    env_data = os.environ.get("RECOMPLAUNCHER_DATA", "").strip()
+    data = Path(args.data_dir or env_data or (pkg / "data-pmcs"))
+    return prepare(pkg, data, args.game or None)
+
+
+if __name__ == "__main__":
+    sys.exit(_cli_main())

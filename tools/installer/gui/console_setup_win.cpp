@@ -91,16 +91,20 @@ bool have_bundled_python(const std::string& pkg) {
     return GetFileAttributesW(wide(bundled_python(pkg)).c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
-int console_setup(const std::string& pkg, const std::vector<std::string>& args) {
+int console_setup(const std::string& pkg, const std::vector<std::string>& args,
+                  const std::string& script, bool windowless) {
     // This program is a GUI program: it has no console of its own. Output redirected by the caller (a pipe or
     // a file) is used as it is; otherwise setup.py talks to the console window of the .bat that started it.
     HANDLE in = given(STD_INPUT_HANDLE), out = given(STD_OUTPUT_HANDLE), errh = given(STD_ERROR_HANDLE);
-    bool console = AttachConsole(ATTACH_PARENT_PROCESS) != 0;
-    if (!console && in == INVALID_HANDLE_VALUE && out == INVALID_HANDLE_VALUE) console = AllocConsole() != 0;
-    if (console) {
-        if (in == INVALID_HANDLE_VALUE) in = open_console(L"CONIN$");
-        if (out == INVALID_HANDLE_VALUE) out = open_console(L"CONOUT$");
-        if (errh == INVALID_HANDLE_VALUE) errh = open_console(L"CONOUT$");
+    bool console = false;
+    if (!windowless) {
+        console = AttachConsole(ATTACH_PARENT_PROCESS) != 0;
+        if (!console && in == INVALID_HANDLE_VALUE && out == INVALID_HANDLE_VALUE) console = AllocConsole() != 0;
+        if (console) {
+            if (in == INVALID_HANDLE_VALUE) in = open_console(L"CONIN$");
+            if (out == INVALID_HANDLE_VALUE) out = open_console(L"CONOUT$");
+            if (errh == INVALID_HANDLE_VALUE) errh = open_console(L"CONOUT$");
+        }
     }
     g_out = out;
 
@@ -116,8 +120,12 @@ int console_setup(const std::string& pkg, const std::vector<std::string>& args) 
     }
 
     SetEnvironmentVariableW(L"PYTHONDONTWRITEBYTECODE", L"1");
+    SetEnvironmentVariableW(L"PYTHONUTF8", L"1");
+    if (windowless) SetEnvironmentVariableW(L"PYTHONUNBUFFERED", L"1");
     // -X utf8: its files, pipes and children's output in UTF-8, not the ANSI code page (issue #969)
-    std::wstring cmd = quote_arg(wide(python)) + L" -X utf8 " + quote_arg(wide(pkg + "tools\\installer\\setup.py"));
+    std::wstring cmd = quote_arg(wide(python)) + L" -X utf8";
+    if (windowless) cmd += L" -u";
+    cmd += L" " + quote_arg(wide(pkg + "tools\\installer\\" + script));
     for (auto& a : args) cmd += L" " + quote_arg(wide(a));
     STARTUPINFOW si = {};
     si.cb = sizeof si;
@@ -127,12 +135,12 @@ int console_setup(const std::string& pkg, const std::vector<std::string>& args) 
     si.hStdError = errh;
     PROCESS_INFORMATION pi = {};
     // no console of its own: the output goes where ours goes (a pipe), without a window
-    DWORD flags = console ? 0 : CREATE_NO_WINDOW;
+    DWORD flags = (windowless || !console) ? CREATE_NO_WINDOW : 0;
     if (!CreateProcessW(wide(python).c_str(), cmd.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &si, &pi)) {
         print("Setup could not start " + python + ": " + error_text(GetLastError()));
         return 1;
     }
-    SetConsoleCtrlHandler(ignore_ctrl, TRUE);
+    if (!windowless) SetConsoleCtrlHandler(ignore_ctrl, TRUE);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);

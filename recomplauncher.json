@@ -1,0 +1,238 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Recolored — Paper Mario: Color Splash Recompiled",
+  "repo": "Flunnk/Recolored",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Paper Mario: Color Splash copy (.wua archive or extracted folder)",
+      "help": "Unmodified USA (CNFE01) or European (CNFP01) dump with update v16. No keys required for .wua or extracted Loadiine folders.",
+      "formats": [
+        { "type": "file", "extensions": ["wua"] },
+        { "type": "folder" }
+      ],
+      "check": {
+        "file": "code/main.rpx",
+        "ids": [
+          "000500001F600A00",
+          "000500001F600B00",
+          "00050000101F6000",
+          "00050000101F5F00"
+        ]
+      }
+    }
+  ],
+  "prepare": {
+    "program": ["Paper Mario Color Splash Recompiled.exe"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "Extracting, verifying and compiling your copy",
+    "done": ["{data}/install.json", "{data}/bin/recolored.exe"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["Paper Mario Color Splash Recompiled.exe"],
+    "opens": "game"
+  },
+  "system": {
+    "minimum": {
+      "os": "Windows 10/11 64-bit",
+      "gpu": "Vulkan-compatible GPU",
+      "storage": "10 GB"
+    }
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/user/settings.ini" }]
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Window",
+      "group": "Display",
+      "help": "How the game starts. F11 or Alt+Enter toggles while playing.",
+      "choices": [
+        { "label": "Windowed", "set": { "tvFullScreen": "0" } },
+        { "label": "Fullscreen", "set": { "tvFullScreen": "1" } }
+      ],
+      "defaults": { "tvFullScreen": "0" }
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "group": "Display",
+      "help": "Internal rendering resolution. 720p is the original Wii U resolution.",
+      "choices": [
+        { "label": "720p (1x)", "set": { "resScale": "1" } },
+        { "label": "1080p (1.5x)", "set": { "resScale": "1.5" } },
+        { "label": "1440p (2x)", "set": { "resScale": "2" } },
+        { "label": "4K (3x)", "set": { "resScale": "3" } }
+      ],
+      "defaults": { "resScale": "1" }
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect Ratio",
+      "group": "Display",
+      "help": "Expand widens the 3D view and HUD layout for 16:10 or 21:9 displays without stretching.",
+      "choices": [
+        { "label": "16:9 (Original)", "set": { "aspectMode": "0" } },
+        { "label": "Expand (Match window)", "set": { "aspectMode": "1" } },
+        { "label": "Expand (16:10)", "set": { "aspectMode": "2" } },
+        { "label": "Expand (21:9)", "set": { "aspectMode": "3" } }
+      ],
+      "defaults": { "aspectMode": "0" }
+    },
+    {
+      "id": "hd_ui",
+      "label": "HD Interface",
+      "group": "Display",
+      "help": "Prepares sharper 2x UI textures and text in the background at any resolution.",
+      "choices": [
+        { "label": "On", "set": { "pmcsHdUi": "1" } },
+        { "label": "Off", "set": { "pmcsHdUi": "0" } }
+      ],
+      "defaults": { "pmcsHdUi": "1" }
+    },
+    {
+      "id": "shadow_resolution",
+      "label": "Shadow Resolution",
+      "group": "Display",
+      "help": "Independent shadow map resolution (1x is 1024x1024).",
+      "choices": [
+        { "label": "1x (Original)", "set": { "pmcsShadowScale": "1" } },
+        { "label": "1.5x", "set": { "pmcsShadowScale": "1.5" } },
+        { "label": "2x", "set": { "pmcsShadowScale": "2" } },
+        { "label": "3x", "set": { "pmcsShadowScale": "3" } }
+      ],
+      "defaults": { "pmcsShadowScale": "1" }
+    },
+    {
+      "id": "frame_mode",
+      "label": "Frame Rate Mode",
+      "group": "Performance",
+      "help": "Native FPS runs real game updates up to 240+ FPS. 30 Hz + Blend keeps 30 Hz logic with frame blending.",
+      "choices": [
+        { "label": "Native FPS", "set": { "pmcsFrameMode": "0" } },
+        { "label": "30 Hz + Blend", "set": { "pmcsFrameMode": "1" } }
+      ],
+      "defaults": { "pmcsFrameMode": "0" }
+    },
+    {
+      "id": "native_fps",
+      "label": "Native Frame Rate",
+      "group": "Performance",
+      "help": "Target update rate in Native FPS mode. 30 FPS matches the original Wii U speed.",
+      "when": { "pmcsFrameMode": "0" },
+      "choices": [
+        { "label": "Auto (Monitor)", "set": { "pmcsNativeFps": "0" } },
+        { "label": "30 FPS", "set": { "pmcsNativeFps": "30" } },
+        { "label": "40 FPS", "set": { "pmcsNativeFps": "40" } },
+        { "label": "60 FPS", "set": { "pmcsNativeFps": "60" } },
+        { "label": "90 FPS", "set": { "pmcsNativeFps": "90" } },
+        { "label": "120 FPS", "set": { "pmcsNativeFps": "120" } },
+        { "label": "180 FPS", "set": { "pmcsNativeFps": "180" } },
+        { "label": "240 FPS", "set": { "pmcsNativeFps": "240" } },
+        { "label": "Unlocked", "set": { "pmcsNativeFps": "-1" } }
+      ],
+      "defaults": { "pmcsNativeFps": "60" }
+    },
+    {
+      "id": "blend_fps",
+      "label": "Blended Output Rate",
+      "group": "Performance",
+      "help": "Output frame rate when using 30 Hz + Blend mode.",
+      "when": { "pmcsFrameMode": "1" },
+      "choices": [
+        { "label": "Auto (Monitor)", "set": { "pmcsOutputFps": "0" } },
+        { "label": "30 FPS", "set": { "pmcsOutputFps": "30" } },
+        { "label": "40 FPS", "set": { "pmcsOutputFps": "40" } },
+        { "label": "60 FPS", "set": { "pmcsOutputFps": "60" } },
+        { "label": "90 FPS", "set": { "pmcsOutputFps": "90" } },
+        { "label": "120 FPS", "set": { "pmcsOutputFps": "120" } },
+        { "label": "240 FPS", "set": { "pmcsOutputFps": "240" } }
+      ],
+      "defaults": { "pmcsOutputFps": "0" }
+    },
+    {
+      "id": "vulkan_compat",
+      "label": "Vulkan Compatibility",
+      "group": "Performance",
+      "advanced": true,
+      "help": "Automatic adjusts NVIDIA vertex reuse. Safe disables aggressive optimizations if a driver crashes.",
+      "choices": [
+        { "label": "Automatic", "set": { "pmcsVulkanCompatibility": "automatic" } },
+        { "label": "Performance", "set": { "pmcsVulkanCompatibility": "performance" } },
+        { "label": "Safe", "set": { "pmcsVulkanCompatibility": "safe" } }
+      ],
+      "defaults": { "pmcsVulkanCompatibility": "automatic" }
+    },
+    {
+      "id": "fast_battle_menu",
+      "label": "Fast Battle Card Menu",
+      "group": "Quality of Life",
+      "help": "Speeds up battle card panels and tray animations while keeping combat timing normal.",
+      "choices": [
+        { "label": "On", "set": { "pmcsFastBattleMenu": "1" } },
+        { "label": "Off", "set": { "pmcsFastBattleMenu": "0" } }
+      ],
+      "defaults": { "pmcsFastBattleMenu": "1" }
+    },
+    {
+      "id": "unused_cards",
+      "label": "Recover Unused Battle Cards",
+      "group": "Quality of Life",
+      "help": "Returns chosen cards that were not thrown before a battle ended and refunds partial paint.",
+      "choices": [
+        { "label": "Off", "set": { "pmcsQolUnusedCards": "0" } },
+        { "label": "On", "set": { "pmcsQolUnusedCards": "1" } }
+      ],
+      "defaults": { "pmcsQolUnusedCards": "0" }
+    },
+    {
+      "id": "card_upgrades",
+      "label": "Smart Card Swap at 99 Cards",
+      "group": "Quality of Life",
+      "help": "Offers to trade an older weaker card for coins when picking up a better one with a full deck.",
+      "choices": [
+        { "label": "Off", "set": { "pmcsQolCardUpgrades": "0" } },
+        { "label": "On", "set": { "pmcsQolCardUpgrades": "1" } }
+      ],
+      "defaults": { "pmcsQolCardUpgrades": "0" }
+    },
+    {
+      "id": "instant_text",
+      "label": "Instant Dialogue Text",
+      "group": "Quality of Life",
+      "help": "Shows dialogue instantly while keeping songs, dances and ending scenes synced to audio.",
+      "choices": [
+        { "label": "Off", "set": { "pmcsQolInstantText": "0" } },
+        { "label": "On", "set": { "pmcsQolInstantText": "1" } }
+      ],
+      "defaults": { "pmcsQolInstantText": "0" }
+    },
+    {
+      "id": "intro_skip",
+      "label": "Skip Intro Movie",
+      "group": "Quality of Life",
+      "help": "Skips the opening cinematic with a clean audio fade.",
+      "choices": [
+        { "label": "Off", "set": { "pmcsQolIntroSkip": "0" } },
+        { "label": "On", "set": { "pmcsQolIntroSkip": "1" } }
+      ],
+      "defaults": { "pmcsQolIntroSkip": "0" }
+    }
+  ],
+  "saves": [
+    "{data}/save",
+    "{data}/user/settings.ini",
+    "{data}/user/controls.json"
+  ],
+  "folders": {
+    "game": [{ "path": "{data}/game" }],
+    "logs": [{ "path": "{data}/logs" }]
+  }
+}

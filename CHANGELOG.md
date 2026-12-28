@@ -3,6 +3,13 @@
 All notable changes to **Recolored** (*Paper Mario: Color Splash Recompiled*) are documented in this file.
 For the upstream Wind Waker HD recompiler history, see [docs/UPSTREAM_WWHD_CHANGELOG.md](docs/UPSTREAM_WWHD_CHANGELOG.md).
 
+## [v0.2.1-beta] - 2026-12-28
+
+- **RecompLauncher Easy Setup & settings integration:** Added `recomplauncher.json` to the release ZIP so [RecompLauncher](https://recomplauncher.com) can verify your `.wua` archive or extracted folder, build the game in the background with live progress, show display, frame-rate, and Quality of Life settings directly in the launcher, back up saves and settings, and launch straight into the game without opening a separate setup window.
+- **Clean launcher data isolation & exit tracking:** When started from RecompLauncher, game files, saves, settings, and logs stay inside RecompLauncher's managed data folder, and the launcher waits until the game closes so playtime and save backups work reliably. Regular standalone launches work the same as before.
+
+[Download and update instructions in English and Spanish](docs/RELEASE_NOTES_v0.2.1-beta.md)
+
 ## [v0.2.0-beta] - 2026-12-28
 
 Major feature, visuals, and high-FPS update, incorporating community improvements adapted from [`SomeComputerGuy/paintsplash`](https://github.com/SomeComputerGuy/paintsplash) and [`Kaito-Shirakumo/Project-Lumen-Etherion`](https://github.com/Kaito-Shirakumo/Project-Lumen-Etherion) (MPL-2.0) alongside Recolored's unlocked native FPS and PC controls work.
