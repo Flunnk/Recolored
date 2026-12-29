@@ -139,7 +139,7 @@
       'qs.tabStandalone': 'Standalone Installer',
 
       'qs.launcher.s1.title': 'Install or open RecompLauncher',
-      'qs.launcher.s1.body': 'Get <a href="https://recomplauncher.com" target="_blank" rel="noopener noreferrer">RecompLauncher</a> and select <strong>Recolored</strong> from the library.',
+      'qs.launcher.s1.body': 'Get <a href="https://recomplauncher.com/game/recolored" target="_blank" rel="noopener noreferrer">RecompLauncher</a> and select <strong>Recolored</strong> from the library.',
       'qs.launcher.s2.title': 'Point to your game copy',
       'qs.launcher.s2.body': 'Pick your Cemu <code>.wua</code> archive or extracted Loadiine folder (USA <code>CNFE01</code> or EUR <code>CNFP01</code>). Easy Setup validates and builds in the background with live progress.',
       'qs.launcher.s3.title': 'Configure & Play',
@@ -329,7 +329,7 @@
       'qs.tabStandalone': 'Instalador independiente',
 
       'qs.launcher.s1.title': 'Instala o abre RecompLauncher',
-      'qs.launcher.s1.body': 'Descarga <a href="https://recomplauncher.com" target="_blank" rel="noopener noreferrer">RecompLauncher</a> y selecciona <strong>Recolored</strong> en la biblioteca.',
+      'qs.launcher.s1.body': 'Descarga <a href="https://recomplauncher.com/game/recolored" target="_blank" rel="noopener noreferrer">RecompLauncher</a> y selecciona <strong>Recolored</strong> en la biblioteca.',
       'qs.launcher.s2.title': 'Selecciona tu copia del juego',
       'qs.launcher.s2.body': 'Elige tu archivo <code>.wua</code> de Cemu o carpeta Loadiine extraída (USA <code>CNFE01</code> o EUR <code>CNFP01</code>). Easy Setup valida y compila en segundo plano mostrando el progreso.',
       'qs.launcher.s3.title': 'Configura y juega',
