@@ -717,6 +717,22 @@ def patch_guest():
         f"PPC_ENTER(0x{H(0x0231348C)}u); {{ extern void pmcs_trace_tick(unsigned); pmcs_trace_tick(c->r[3]); }}",
         "trace_main_tick",
     )
+    paperyze_tick_orig = f"PPC_ENTER(0x{H(0x024300D4)}u);"
+    paperyze_tick_prev = f"PPC_ENTER(0x{H(0x024300D4)}u); {{ extern void pmcs_paperyze_tick(unsigned); pmcs_paperyze_tick(c->r[3]); }}"
+    paperyze_tick_new = (
+        f"PPC_ENTER(0x{H(0x024300D4)}u); {{ extern int pmcs_paperyze_tick(unsigned); "
+        f"extern void pmcs_paperyze_write_anim_names(unsigned, int); "
+        f"extern void f_{H(0x02630A70)}(Cpu*); "
+        f"int _pz = pmcs_paperyze_tick(c->r[3]); "
+        f"if (_pz) {{ uint32_t _p = c->r[3], _lr = c->lr, _sp = c->r[1]; "
+        f"c->r[1] = _sp - 0x40u; pmcs_paperyze_write_anim_names(c->r[1] + 0x10u, _pz); "
+        f"c->r[3] = _p + 0x2D0u; c->r[4] = c->r[1] + 0x10u; c->r[5] = c->r[1] + 0x20u; c->r[6] = 0u; "
+        f"c->lr = 0x{H(0x024300D4)}u; f_{H(0x02630A70)}(c); "
+        f"c->r[1] = _sp; c->r[3] = _p; c->lr = _lr; }} }}"
+    )
+    paperyze_tick_src = find_code_file_any((paperyze_tick_new, paperyze_tick_prev, paperyze_tick_orig), "paperyze_hud_tick")
+    replace_exact(paperyze_tick_prev if paperyze_tick_prev in gen_text(paperyze_tick_src) else paperyze_tick_orig,
+                  paperyze_tick_new, "paperyze_hud_tick")
 
     # Hide yellow BtnMenuDrc banner
     for eur_addr in (0x02416058, 0x024160B0):
@@ -756,6 +772,19 @@ def patch_guest():
         f"{{ double v = to_single(c->f[11].ps0 + c->f[8].ps0); c->f[0].ps0 = v; c->f[0].ps1 = v; }} /* {H(0x0219D750)}: EC0B402A */",
         f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[11].ps0 + c->f[8].ps0 * (double)pmcs_delta30()); c->f[0].ps0 = v; c->f[0].ps1 = v; }} /* {H(0x0219D750)}: paint accel 30hz */",
         "paint_accel_2",
+    )
+    # 2b. Paperyze Thing-card painting fill & acceleration (f_0242FFF8 state 6 USA):
+    #     Both fill += 2*rate (0x02430D50 USA) and rate += 0.25f (0x02430D54 USA) are
+    #     unscaled per-frame increments (~16x faster at 120 FPS). Scale both by delta30.
+    replace_exact(
+        f"{{ double v = to_single(c->f[10].ps0 + c->f[7].ps0); c->f[10].ps0 = v; c->f[10].ps1 = v; }} /* {H(0x02430E2C)}: ED4A382A */",
+        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[10].ps0 + c->f[7].ps0 * (double)pmcs_delta30()); c->f[10].ps0 = v; c->f[10].ps1 = v; }} /* {H(0x02430E2C)}: paperyze paint fill 30hz */",
+        "paperyze_paint_fill",
+    )
+    replace_exact(
+        f"{{ double v = to_single(c->f[8].ps0 + c->f[13].ps0); c->f[6].ps0 = v; c->f[6].ps1 = v; }} /* {H(0x02430E30)}: ECC8682A */",
+        f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[8].ps0 + c->f[13].ps0 * (double)pmcs_delta30()); c->f[6].ps0 = v; c->f[6].ps1 = v; }} /* {H(0x02430E30)}: paperyze paint accel 30hz */",
+        "paperyze_paint_accel",
     )
 
     # 3. Battle card hand D-pad auto-repeat (f_0242C0BC USA):
@@ -797,21 +826,82 @@ def patch_guest():
         "card_menu_wait_qol",
     )
 
-    # 4c. Battle card menu .bflyt layout animation playback speed (f_02630994 & f_02631F64):
-    #     Apply fastBattleMenu QoL scale only when called from the battle card menu.
+    # 4c. Battle card menu & Battle Spin .bflyt layout animation playback speed (f_02630994, f_02631F64, f_0263243C):
+    #     Apply fastBattleMenu QoL scale inside battle card menu (mode 1); normalize clockless
+    #     animations by delta30 inside Battle Spin (mode 2).
     btl_caller = (
         f"((_lr >= 0x{H(0x0242B68C)}u && _lr <= 0x{H(0x024315DC)}u) || "
         f"(_lr >= 0x{H(0x0243F9DC)}u && _lr <= 0x{H(0x024407DC)}u))"
     )
+    slot_caller = f"(_lr >= 0x{H(0x021A0838)}u && _lr <= 0x{H(0x021A5B88)}u)"
+    anim_mode = f"({btl_caller} ? 1 : ({slot_caller} ? 2 : 0))"
+    for eur_addr, lr_off, arr_reg, slot_reg, name in (
+        (0x02630ADC, "0x2Cu", 29, 31, "card_menu_anim_02630ADC"),
+        (0x02632100, "0x34u", 27, 30, "card_menu_anim_02632100"),
+    ):
+        a_orig = f"{{ uint32_t ea = c->r[12] + 0x00006084u; {{ double v = ldf32(ea); c->f[1].ps0 = v; c->f[1].ps1 = v; }} }} /* {H(eur_addr)}: C02C6084 */"
+        a_prev = f"{{ extern float pmcs_battle_menu_anim_speed(int, unsigned, unsigned, float); uint32_t ea = c->r[12] + 0x00006084u; uint32_t _lr = ld32(c->r[1] + {lr_off}); double v = to_single(pmcs_battle_menu_anim_speed({btl_caller}, c->r[{arr_reg}], c->r[{slot_reg}], ldf32(ea))); c->f[1].ps0 = v; c->f[1].ps1 = v; }} /* {H(eur_addr)}: card menu anim qol */"
+        a_new = f"{{ extern float pmcs_battle_menu_anim_speed(int, unsigned, unsigned, float); uint32_t ea = c->r[12] + 0x00006084u; uint32_t _lr = ld32(c->r[1] + {lr_off}); double v = to_single(pmcs_battle_menu_anim_speed({anim_mode}, c->r[{arr_reg}], c->r[{slot_reg}], ldf32(ea))); c->f[1].ps0 = v; c->f[1].ps1 = v; }} /* {H(eur_addr)}: card menu anim qol */"
+        a_src = find_code_file_any((a_new, a_prev, a_orig), name)
+        replace_exact(a_prev if a_prev in gen_text(a_src) else a_orig, a_new, name)
+
+    s2550_orig_p = f"{{ uint32_t ea = c->r[12] + 0x00006084u; {{ double v = ldf32(ea); c->f[0].ps0 = v; c->f[0].ps1 = v; }} }} /* {H(0x02632550)}: C00C6084 */"
+    s2550_new_p = f"{{ extern float pmcs_battle_menu_anim_speed(int, unsigned, unsigned, float); uint32_t ea = c->r[12] + 0x00006084u; uint32_t _lr = ld32(c->r[1] + 0x24u); double v = to_single(pmcs_battle_menu_anim_speed(({slot_caller} ? 2 : 0), c->r[11], c->r[31], ldf32(ea))); c->f[0].ps0 = v; c->f[0].ps1 = v; }} /* {H(0x02632550)}: slot anim speed 30hz */"
+    s2550_orig_l = f"{{ uint32_t ea = r12 + 0x00006084u; {{ double v = ldf32(ea); f0_0 = v; f0_1 = v; }} }} /* {H(0x02632550)}: C00C6084 */"
+    s2550_new_l = f"{{ extern float pmcs_battle_menu_anim_speed(int, unsigned, unsigned, float); uint32_t ea = r12 + 0x00006084u; uint32_t _lr = ld32(r1 + 0x24u); double v = to_single(pmcs_battle_menu_anim_speed(({slot_caller} ? 2 : 0), r11, r31, ldf32(ea))); f0_0 = v; f0_1 = v; }} /* {H(0x02632550)}: slot anim speed 30hz */"
+    s2550_txt = gen_text(find_code_file_any((s2550_new_p, s2550_new_l, s2550_orig_p, s2550_orig_l), "slot_anim_02632550"))
+    if s2550_orig_l in s2550_txt or s2550_new_l in s2550_txt:
+        replace_exact(s2550_orig_l, s2550_new_l, "slot_anim_02632550")
+    else:
+        replace_exact(s2550_orig_p, s2550_new_p, "slot_anim_02632550")
+
+    # 4d. Battle Spin ("Tómbola de Cartas") 30 Hz card easing tweens, phase waits, and coin counter roll:
+    #     Scale the 6 elapsed += 1.0f increments in f_021A4948 by delta30 while keeping f31 == 1.0f intact.
+    for eur_addr, opc, src_f, dst_f in (
+        (0x021A4A48, "ECE8F82A", 8, 7),
+        (0x021A4A9C, "EDA9F82A", 9, 13),
+        (0x021A4AF4, "ED60F82A", 0, 11),
+        (0x021A4B48, "ED46F82A", 6, 10),
+        (0x021A4B9C, "ED47F82A", 7, 10),
+        (0x021A4BF0, "ED28F82A", 8, 9),
+    ):
+        name = f"slot_card_tween_{H(eur_addr)}"
+        t_orig_p = f"{{ double v = to_single(c->f[{src_f}].ps0 + c->f[31].ps0); c->f[{dst_f}].ps0 = v; c->f[{dst_f}].ps1 = v; }} /* {H(eur_addr)}: {opc} */"
+        t_new_p = f"{{ extern float pmcs_delta30(void); double v = to_single(c->f[{src_f}].ps0 + c->f[31].ps0 * (double)pmcs_delta30()); c->f[{dst_f}].ps0 = v; c->f[{dst_f}].ps1 = v; }} /* {H(eur_addr)}: slot card tween 30hz */"
+        t_orig_l = f"{{ double v = to_single(f{src_f}_0 + f31_0); f{dst_f}_0 = v; f{dst_f}_1 = v; }} /* {H(eur_addr)}: {opc} */"
+        t_new_l = f"{{ extern float pmcs_delta30(void); double v = to_single(f{src_f}_0 + f31_0 * (double)pmcs_delta30()); f{dst_f}_0 = v; f{dst_f}_1 = v; }} /* {H(eur_addr)}: slot card tween 30hz */"
+        t_txt = gen_text(find_code_file_any((t_new_p, t_new_l, t_orig_p, t_orig_l), name))
+        if t_orig_l in t_txt or t_new_l in t_txt:
+            replace_exact(t_orig_l, t_new_l, name)
+        else:
+            replace_exact(t_orig_p, t_new_p, name)
+
+    # Pace all 7 unscaled integer frame-wait counters on r30 + 0x1010 in f_021A2D5C at 30 Hz.
+    for eur_addr, opc, reg_n, tag in (
+        (0x021A2FC8, "38E70001", 7,  "0x1A2F90u"),
+        (0x021A3214, "3B9C0001", 28, "0x1A31DCu"),
+        (0x021A3314, "398C0001", 12, "0x1A32DCu"),
+        (0x021A4178, "38C60001", 6,  "0x1A4140u"),
+        (0x021A42AC, "39290001", 9,  "0x1A4274u"),
+        (0x021A4578, "396B0001", 11, "0x1A4540u"),
+        (0x021A4728, "38C60001", 6,  "0x1A46F0u"),
+    ):
+        name = f"slot_wait_{H(eur_addr)}"
+        w_orig_p = f"c->r[{reg_n}] = c->r[{reg_n}] + 0x00000001u; /* {H(eur_addr)}: {opc} */"
+        w_new_p = f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); c->r[{reg_n}] = pmcs_countup_30hz(c->r[30] ^ {tag}, c->r[{reg_n}]); }} /* {H(eur_addr)}: slot wait 30hz */"
+        w_orig_l = f"r{reg_n} = r{reg_n} + 0x00000001u; /* {H(eur_addr)}: {opc} */"
+        w_new_l = f"{{ extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); r{reg_n} = pmcs_countup_30hz(r30 ^ {tag}, r{reg_n}); }} /* {H(eur_addr)}: slot wait 30hz */"
+        w_txt = gen_text(find_code_file_any((w_new_p, w_new_l, w_orig_p, w_orig_l), name))
+        if w_orig_l in w_txt or w_new_l in w_txt:
+            replace_exact(w_orig_l, w_new_l, name)
+        else:
+            replace_exact(w_orig_p, w_new_p, name)
+
+    # Gate coin counter roll & highlight timer in f_021A57D4 at 30 Hz.
     replace_exact(
-        f"{{ uint32_t ea = c->r[12] + 0x00006084u; {{ double v = ldf32(ea); c->f[1].ps0 = v; c->f[1].ps1 = v; }} }} /* {H(0x02630ADC)}: C02C6084 */",
-        f"{{ extern float pmcs_battle_menu_anim_speed(int, unsigned, unsigned, float); uint32_t ea = c->r[12] + 0x00006084u; uint32_t _lr = ld32(c->r[1] + 0x2Cu); double v = to_single(pmcs_battle_menu_anim_speed({btl_caller}, c->r[29], c->r[31], ldf32(ea))); c->f[1].ps0 = v; c->f[1].ps1 = v; }} /* {H(0x02630ADC)}: card menu anim qol */",
-        "card_menu_anim_02630ADC",
-    )
-    replace_exact(
-        f"{{ uint32_t ea = c->r[12] + 0x00006084u; {{ double v = ldf32(ea); c->f[1].ps0 = v; c->f[1].ps1 = v; }} }} /* {H(0x02632100)}: C02C6084 */",
-        f"{{ extern float pmcs_battle_menu_anim_speed(int, unsigned, unsigned, float); uint32_t ea = c->r[12] + 0x00006084u; uint32_t _lr = ld32(c->r[1] + 0x34u); double v = to_single(pmcs_battle_menu_anim_speed({btl_caller}, c->r[27], c->r[30], ldf32(ea))); c->f[1].ps0 = v; c->f[1].ps1 = v; }} /* {H(0x02632100)}: card menu anim qol */",
-        "card_menu_anim_02632100",
+        f"c->r[10] = 0u + 0x100B0000u; /* {H(0x021A58A4)}: 3D40100B */",
+        f"{{ extern int pmcs_tick_30hz_immediate(unsigned); if (!pmcs_tick_30hz_immediate(c->r[29] ^ 0x1A586Cu)) {{ c->r[12] = ld32(c->r[29] + 0x0000102Cu); goto L_{H(0x021A58F4)}; }} }} c->r[10] = 0u + 0x100B0000u; /* {H(0x021A58A4)}: slot coin roll 30hz */",
+        "slot_coin_roll_30hz",
     )
 
     # 5. Dialogue typewriter, line scroll, and wait/close timers (f_025E93EC USA):
@@ -1618,14 +1708,38 @@ def patch_guest():
         field_op(pc, "extern float pmcs_delta30(void); ORIGINAL f12_0=f12_1=to_single(f12_0*pmcs_delta30());")
     field_op(0x0229D308, "extern float pmcs_ride_turn(unsigned,float); f1_0=f1_1=pmcs_ride_turn(r30,(float)f1_0); ORIGINAL")
 
-    # Accumulate elapsed 60 Hz frames across multi-tick waitframe(1.0f) suspends for
-    # AngelScript frame-count getters (f_02457D60, getFieldFrameCount, getBattleFrameCount, getFrameCount).
+    # Accumulate elapsed 60 Hz frames across multi-tick waitframe(1.0f) and wait_msec(16.666666f)
+    # suspends for AngelScript frame-count getters (f_02457D60, getFieldFrameCount, getBattleFrameCount, getFrameCount).
+    field_op(0x02457834, "extern double pmcs_wait_msec(unsigned, double, double, double); double v = to_single(pmcs_wait_msec(r30, f0_0, f31_0, f13_0)); f0_0 = v; f0_1 = v;")
     for pc in (0x02457E5C, 0x02457ED4, 0x02457F4C, 0x02457FC8):
         field_op(pc, "extern void pmcs_script_fc_ctx(unsigned); pmcs_script_fc_ctx(r3); ORIGINAL")
     for pc in (0x02457E88, 0x02457F00, 0x02457F7C):
         field_op(pc, "extern float pmcs_script_frame_count(float); ORIGINAL f1_0=f1_1=pmcs_script_frame_count((float)f1_0);")
     for pc in (0x02457E9C, 0x02457F14, 0x02457F90, 0x02457FD4):
         card_call(pc, 0x02116288, "extern float pmcs_script_frame_count(float); ORIGINAL c->f[1].ps0=c->f[1].ps1=pmcs_script_frame_count((float)c->f[1].ps0);")
+
+    # Pull state machines (code_027.c, EUR = USA + 0xDC): pace unscaled 30 Hz integer counters
+    # and 0.375f offset smoothing in FieldEvtTearOff, FieldTearOff, and FieldPullTape.
+    # a) FieldEvtTearOff::OnUpdate (f_02333884 USA / 0x02333960 EUR): event pull duration & prompt hide
+    field_op(0x0233398C, "extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); r5 = pmcs_countup_30hz(r30 ^ 0x3338B0u, r5);")
+    field_op(0x02333998, "extern int pmcs_countup_30hz_eq(unsigned, uint32_t, uint32_t); cr_set_u(c, 0, pmcs_countup_30hz_eq(r30 ^ 0x3338B0u, r5, r7) ? 0u : 1u, 0u);")
+    # b) FieldTearOff::OnUpdate (f_02331394 USA / 0x02331470 EUR): prompt hide, hold/recovery waits, camera timers
+    field_op(0x023314C8, "extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); r10 = pmcs_countup_30hz(r28 ^ 0x3313ECu, r10);")
+    field_op(0x023314D4, "extern int pmcs_countup_30hz_eq(unsigned, uint32_t, uint32_t); cr_set_u(c, 0, pmcs_countup_30hz_eq(r28 ^ 0x3313ECu, r10, r0) ? 0u : 1u, 0u);")
+    field_op(0x02331930, "extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); r11 = pmcs_countup_30hz(r28 ^ 0x331854u, r11);")
+    field_op(0x023319BC, "extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); r6 = pmcs_countup_30hz(r28 ^ 0x3318E0u, r6);")
+    field_op(0x023319E8, "extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); r6 = pmcs_countup_30hz(r28 ^ 0x3318E0u, r6);")
+    field_op(0x02331A80, "extern uint32_t pmcs_countup_30hz_cap(unsigned, uint32_t, uint32_t); r7 = pmcs_countup_30hz_cap(r28 ^ 0x3319A4u, r7, r0);")
+    field_op(0x02331C58, "extern uint32_t pmcs_countup_30hz_cap(unsigned, uint32_t, uint32_t); r5 = pmcs_countup_30hz_cap(r28 ^ 0x331B7Cu, r5, ld32(r29 + 0x18u));")
+    # c) FieldTearOff offset exponential lerp (f_02331038 USA / 0x02331114 EUR, alpha30 = 0.375f)
+    for pc in (0x02331194, 0x0233139C, 0x023313F8):
+        field_op(pc, "extern float pmcs_exp_lerp(float); ORIGINAL f0_0 = f0_1 = pmcs_exp_lerp((float)f0_0);")
+    # d) FieldPullTape::OnUpdate (f_02332674 USA / 0x02332750 EUR): prompt hide, recovery waits, camera reset
+    field_op(0x02332898, "extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); r4 = pmcs_countup_30hz(r28 ^ 0x3327BCu, r4);")
+    field_op(0x023328A4, "extern int pmcs_countup_30hz_eq(unsigned, uint32_t, uint32_t); cr_set_u(c, 0, pmcs_countup_30hz_eq(r28 ^ 0x3327BCu, r4, r0) ? 0u : 1u, 0u);")
+    field_op(0x02332C98, "extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); r12 = pmcs_countup_30hz(r28 ^ 0x332BBCu, r12);")
+    field_op(0x02332D1C, "extern uint32_t pmcs_countup_30hz(unsigned, uint32_t); r12 = pmcs_countup_30hz(r28 ^ 0x332BBCu, r12);")
+    field_op(0x02333600, "extern uint32_t pmcs_countup_30hz_cap(unsigned, uint32_t, uint32_t); r10 = pmcs_countup_30hz_cap(r28 ^ 0x333524u, r10, ld32(r29 + 0x0Cu));")
 
     # 31. Unused battle cards (unused_cards.cpp, MPL-2.0)
     inject_before_marker(0x02170848, "    { extern void pmcs_qol_turn_ends(Cpu*); pmcs_qol_turn_ends(c); }", "qol_turn_ends_1")
@@ -1802,11 +1916,11 @@ _PATCHED_EUR_SITES = [
     0x0241E01C, 0x0241E0D4, 0x0254BAC4, 0x0254BAD0, 0x02261C1C, 0x0233C76C,
     0x02516868, 0x0238D230, 0x0238A4E4, 0x0239A1EC, 0x023BA328, 0x0241D8A4,
     0x0241D924, 0x0241DDE0, 0x0243F9DC, 0x0243FF44, 0x024404F8, 0x024350F0,
-    0x0242C1E0, 0x024304BC, 0x0243015C, 0x024308F4, 0x0243092C, 0x02430BB4,
+    0x0242C1E0, 0x024300D4, 0x024304BC, 0x0243015C, 0x024308F4, 0x0243092C, 0x02430BB4,
     0x021EF104, 0x021EF37C, 0x02186950, 0x02186940, 0x0241F588, 0x0241D5E4,
     0x0241DBD8, 0x0241DC10, 0x022B37C8, 0x0231348C, 0x02416058, 0x024160B0,
     # Sprint 2 high-FPS gameplay/UI sites (grav, card paint, card tween, dialogue)
-    0x0224FD40, 0x0219BCB4, 0x0219D750, 0x024244FC, 0x025E97E0,
+    0x0224FD40, 0x0219BCB4, 0x0219D750, 0x02430E2C, 0x02430E30, 0x024244FC, 0x025E97E0,
     # Sprint 2.5 Party followers & Chr timer high-FPS sites
     0x02313C28, 0x023152C4, 0x023156B8, 0x023163B8, 0x0231699C,
     0x023176A8, 0x02319214, 0x02319320, 0x0231A02C, 0x0224BC3C,
@@ -1833,6 +1947,10 @@ _PATCHED_EUR_SITES = [
     0x0217D468, 0x0217D9BC, 0x0217EA38, 0x0217F0D4,
     # Battle card menu .bflyt layout animation playback speed QoL (code_053.c)
     0x02630ADC, 0x02632100,
+    # Battle Spin ("Tómbola de Cartas") 30 Hz tweens, wait counters, coin roll, and layout speed
+    0x021A4A48, 0x021A4A9C, 0x021A4AF4, 0x021A4B48, 0x021A4B9C, 0x021A4BF0,
+    0x021A2FC8, 0x021A3214, 0x021A3314, 0x021A4178, 0x021A42AC, 0x021A4578, 0x021A4728,
+    0x021A58A4, 0x02632550,
     # NPC RunAway / RunAwayLoop 30 Hz direction-reroll countdown (code_044.c)
     0x02521AB0, 0x02521C8C,
     # fld::player::UpdateMove(int frame) zone-entry/stair walk (code_047.c)
@@ -1874,6 +1992,8 @@ _PATCHED_EUR_SITES = [
     0x022F18F8, 0x02424950, 0x02162738, 0x0242758C, 0x02427B30,
     0x02426E38, 0x0242CB44, 0x0242CC84, 0x02184834, 0x0238CA8C,
     0x02421238, 0x02420184, 0x0241A1D4,
+    # Pull state machines (FieldTearOff lerp/update, FieldPullTape, FieldEvtTearOff)
+    0x02331194, 0x023314C8, 0x02332898, 0x0233398C,
 ]
 
 host_only = "--host-only" in sys.argv
@@ -2038,15 +2158,15 @@ elif _host_pgo == "use":
         raise SystemExit(f"[build_pmcs] PMCS_HOST_PGO=use requires {_pgo_data} (or .profraw files in {_pgo_raw_dir})")
     _pgo_data_sig = f"pgo-data:{_pgo_data.stat().st_size}:{_pgo_data.stat().st_mtime_ns}"
     print(f"[build_pmcs] PGO use enabled <- {_pgo_data}", flush=True)
-replacements = ["main","background_shaders","dynres","gfx/vulkan/pipeline_worker","gfx/vulkan/pipeline_demand","gfx/vulkan/shaders","threads","hle/coreinit_mem","hle/fs","hle/ax","gfx/vulkan/draw","gfx/vulkan/backend","gfx/vulkan/surfaces","gfx/vulkan/overlay_sdl","gfx/vulkan/present","overlay/overlay"]
+replacements = ["main","background_shaders","dynres","gfx/vulkan/headstart","gfx/vulkan/pipeline_worker","gfx/vulkan/pipeline_demand","gfx/vulkan/shaders","threads","hle/coreinit_mem","hle/fs","hle/ax","gfx/vulkan/draw","gfx/vulkan/backend","gfx/vulkan/surfaces","gfx/vulkan/overlay_sdl","gfx/vulkan/present","overlay/overlay"]
 replacements += ["gx2/gx2_core","hle/system_stubs","gfx/vulkan/buffer_cache","gfx/renderer","report_header","remote_pad/remote_pad","platform/input_sdl","platform/thread_sampler","gfx/vulkan/record_worker","write_watch","gfx/vulkan/shader_compiler"]
 replacements.append("gfx/vulkan/record_mt")
 support_ui = ["mods/manager","mods/packages","mods/game_progress","mods/item_ring",
               "editor/demo_names","editor/model_import","editor/mcp"]
 if BUILD_NAME == "CNFE01":
     replacements.append("savestate")
-runtime = replacements + ["gfx/vulkan/pmcs_letters","gfx/vulkan/pmcs_hd_ui",
-    "hle/color_splash","hle/pmcs_movie","pmcs_controls","pmcs_manual","pmcs_things","pmcs_shop","pmcs_events","pmcs_qol","pmcs_drc_shapes","pmcs_expand","pmcs_menu_pad","pmcs_unpack","platform/pmcs_title",
+runtime = replacements + ["gfx/vulkan/pmcs_letters","gfx/vulkan/pmcs_prompts","gfx/vulkan/pmcs_hd_ui",
+    "hle/color_splash","hle/pmcs_movie","pmcs_controls","pmcs_manual","pmcs_save_transfer","pmcs_things","pmcs_shop","pmcs_events","pmcs_qol","pmcs_drc_shapes","pmcs_expand","pmcs_menu_pad","pmcs_unpack","platform/pmcs_title",
                           "../third_party/cemu/Cafe/HW/Latte/LegacyShaderDecompiler/LatteDecompilerEmitGLSL",
                           "../third_party/cemu/Cafe/HW/Latte/LegacyShaderDecompiler/LatteDecompilerAnalyzer"]
 gui = ["tools/installer/gui/setup_gui.cpp","tools/installer/gui/console_setup_win.cpp",

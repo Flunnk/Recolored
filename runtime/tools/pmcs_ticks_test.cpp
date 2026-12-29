@@ -917,4 +917,192 @@ int main() {
             }
         }
     }
+
+    // 8. wait_msec(16.666666f) + getFieldFrameCount() (RotateBallMario at Port Prisma and 67 scripts).
+    {
+        constexpr float kMsPerFrame = 16.666666f;
+        constexpr float kTotalMs = 1600.0f; // 700 + 300 + 600 ms in TN_PortArea RunArriveTown
+        for (int fps : {30, 60, 90, 120, 144, 180, 240}) {
+            const float delta60 = 60.0f / float(fps);
+            const float stepMs = delta60 * kMsPerFrame;
+            pmcs::ScriptWaitFrameDelta tr;
+            uint64_t tick = 0;
+            float elapsedMs = 0.0f;
+            float wallMs = 0.0f;
+            bool waiting = false;
+            bool first = true;
+            float leftMs = 0.0f;
+            int waitTicks = 0;
+            while (elapsedMs < kTotalMs && tick < 20000) {
+                if (!waiting) {
+                    leftMs = kMsPerFrame;
+                    waiting = true;
+                    first = true;
+                    waitTicks = 0;
+                }
+                if (first || leftMs > 0.0f) {
+                    const double next = (fps == 30)
+                        ? double(leftMs) - double(stepMs)
+                        : pmcs::ScriptWaitFrameDelta::step_wait_msec(double(leftMs), double(stepMs));
+                    if (fps != 30) {
+                        tr.record_wait_msec(double(leftMs), double(delta60), next, double(kMsPerFrame), first, tick);
+                    }
+                    leftMs = float(next);
+                    first = false;
+                    ++waitTicks;
+                    ++tick;
+                    wallMs += stepMs;
+                } else {
+                    if (fps == 240) {
+                        assert(waitTicks == 4);
+                    }
+                    const float fc = (fps == 30) ? delta60 : tr.consume_frame_count(delta60, tick);
+                    elapsedMs += kMsPerFrame * fc;
+                    waiting = false;
+                }
+            }
+            // Rotation must finish in sync with the 1.60 s movement at every framerate.
+            assert(elapsedMs >= kTotalMs);
+            assert(std::fabs(wallMs - kTotalMs) < 50.0f);
+        }
+
+        // Long wait_msec(500.0f) must NOT activate tracking or leak stale readyValid.
+        {
+            pmcs::ScriptWaitFrameDelta tr;
+            const double d60 = 0.5;
+            const double stepMs = d60 * kMsPerFrame;
+            // First arm a valid 1-frame wait:
+            tr.record_wait_msec(kMsPerFrame, d60, kMsPerFrame - stepMs, kMsPerFrame, true, 1);
+            tr.record_wait_msec(kMsPerFrame - stepMs, d60, 0.0, kMsPerFrame, false, 2);
+            // Starting wait_msec(500.0f) must clear readyValid and return raw orig on resume.
+            double left = 500.0;
+            uint64_t t = 3;
+            bool first = true;
+            while (left > 0.0) {
+                const double next = pmcs::ScriptWaitFrameDelta::step_wait_msec(left, stepMs);
+                tr.record_wait_msec(left, d60, next, kMsPerFrame, first, t++);
+                left = next;
+                first = false;
+            }
+            assert(std::fabs(tr.consume_frame_count(0.5f, t) - 0.5f) < 1e-6f);
+        }
+
+        // Jittered 120 FPS (0.48 + 0.51 + 0.50 = 1.49): returns exact elapsed 60 Hz frames.
+        {
+            pmcs::ScriptWaitFrameDelta tr;
+            double left = kMsPerFrame;
+            const double j[3] = {0.48, 0.51, 0.50};
+            for (int i = 0; i < 3; ++i) {
+                const double step = j[i] * kMsPerFrame;
+                const double next = pmcs::ScriptWaitFrameDelta::step_wait_msec(left, step);
+                tr.record_wait_msec(left, j[i], next, kMsPerFrame, i == 0, uint64_t(10 + i));
+                left = next;
+            }
+            assert(left <= 0.0);
+            assert(std::fabs(tr.consume_frame_count(0.5f, 13) - 1.49f) < 1e-4f);
+        }
+    }
+
+    // 9. Pull state-machine 30 Hz count-up pacing (FieldEvtTearOff / FieldTearOff / FieldPullTape).
+    {
+        // a) FieldEvtTearOff parity across 30/60/90/120/144/180/240 FPS
+        constexpr uint32_t kPromptFrame = 10u;
+        constexpr uint32_t kPullFrames = 45u;
+        constexpr uint32_t kRecoverFrames = 60u;
+        for (int fps : {30, 60, 90, 120, 144, 180, 240}) {
+            const float d30 = 30.0f / float(fps);
+            pmcs::IntegerTimer timer;
+            uint32_t cur = 0u;
+            int promptHits = 0;
+            double promptTime = -1.0;
+            double phase2Time = -1.0;
+            double phase3Time = -1.0;
+            int ticks = 0;
+            while (phase3Time < 0.0 && ticks < 2000) {
+                ++ticks;
+                const auto step = pmcs::advance_countup_30hz(timer, cur, d30, kPromptFrame, false);
+                cur = step.value;
+                const double t = double(ticks) / double(fps);
+                if (timer.crossed_up(kPromptFrame)) {
+                    ++promptHits;
+                    promptTime = t;
+                    assert(step.hitTarget);
+                } else {
+                    assert(!step.hitTarget);
+                }
+                if (phase2Time < 0.0 && cur > kPullFrames) phase2Time = t;
+                if (phase3Time < 0.0 && cur > kRecoverFrames) phase3Time = t;
+            }
+            const double tol = (1.0 / double(fps)) + 1e-3;
+            assert(promptHits == 1);
+            assert(std::fabs(promptTime - (10.0 / 30.0)) <= tol);
+            assert(std::fabs(phase2Time - (46.0 / 30.0)) <= tol);
+            assert(std::fabs(phase3Time - (61.0 / 30.0)) <= tol);
+        }
+
+        // b) Hitch resilience (delta30 = 2.0f)
+        {
+            pmcs::IntegerTimer uncapped;
+            uint32_t cur = 9u;
+            const auto s = pmcs::advance_countup_30hz(uncapped, cur, 2.0f, 10u, false);
+            assert(s.value == 11u);
+            assert(s.hitTarget);
+            assert(uncapped.crossed_up(10u));
+            const auto s2 = pmcs::advance_countup_30hz(uncapped, s.value, 0.25f, 10u, false);
+            assert(!s2.hitTarget);
+            assert(!uncapped.crossed_up(10u));
+
+            pmcs::IntegerTimer cam4;
+            const auto c4 = pmcs::advance_countup_30hz(cam4, 3u, 2.0f, 4u, true);
+            assert(c4.value == 4u && c4.hitTarget && cam4.crossed_up(4u));
+
+            pmcs::IntegerTimer cam30;
+            const auto c30 = pmcs::advance_countup_30hz(cam30, 29u, 2.0f, 30u, true);
+            assert(c30.value == 30u && c30.hitTarget && cam30.crossed_up(30u));
+        }
+
+        // c) Consecutive pull reset clears IntegerTimer remainder
+        {
+            pmcs::IntegerTimer timer;
+            const float d30 = 30.0f / 120.0f;
+            auto runPull = [&]() {
+                uint32_t cur = 0u;
+                int promptHits = 0;
+                int ticks = 0;
+                while (cur <= kRecoverFrames && ticks < 2000) {
+                    ++ticks;
+                    const auto step = pmcs::advance_countup_30hz(timer, cur, d30, kPromptFrame, false);
+                    cur = step.value;
+                    if (timer.crossed_up(kPromptFrame)) ++promptHits;
+                }
+                assert(promptHits == 1);
+                return ticks;
+            };
+            const int firstTicks = runPull();
+            // Advance one extra partial tick so remainder is non-zero before resetting cur = 0.
+            (void)pmcs::advance_countup_30hz(timer, kRecoverFrames + 1u, d30);
+            const int secondTicks = runPull();
+            assert(firstTicks == secondTicks);
+        }
+
+        // d) Shared counter across phase transitions (FieldTearOff 5->6 and FieldPullTape 4->5)
+        for (int fps : {60, 90, 120, 144, 180, 240}) {
+            const float d30 = 30.0f / float(fps);
+            pmcs::IntegerTimer timer;
+            uint32_t cur = 0u;
+            double t5 = -1.0;
+            double t15 = -1.0;
+            int ticks = 0;
+            while (t15 < 0.0 && ticks < 1000) {
+                ++ticks;
+                cur = pmcs::advance_countup_30hz(timer, cur, d30).value;
+                const double t = double(ticks) / double(fps);
+                if (t5 < 0.0 && cur >= 5u) t5 = t;
+                if (t15 < 0.0 && cur >= 15u) t15 = t;
+            }
+            const double tol = (1.0 / double(fps)) + 1e-3;
+            assert(std::fabs(t5 - (5.0 / 30.0)) <= tol);
+            assert(std::fabs(t15 - (15.0 / 30.0)) <= tol);
+        }
+    }
 }

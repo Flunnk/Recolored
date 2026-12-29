@@ -713,28 +713,9 @@ void init_pipeline_cache() try {
       start_pipeline_worker(R.device, fingerprint, pipelineCachePath + ".recipes", bytes,
           headstart ? *headstart : config::game_dir + "/shadercache/headstart.bin");
 #ifdef PMCS_CNFP01
-      // A cold driver cache can take seconds. Service the window while
-      // joining the startup queue, before the first guest draw is allowed.
-      auto prepared = std::async(std::launch::async, [] {
-        LOG("[pmcs] preloaded %zu SPIR-V entries", vk::preload_shader_cache());
-        return finish_pipeline_warmup();
-      });
-      if (SDL_IsMainThread()) {
-        int shown = 0, refresh = 0;
-        while (prepared.wait_for(std::chrono::milliseconds(16)) != std::future_status::ready) {
-          SDL_PumpEvents();
-          const auto total = pmcs::warm_total.load();
-          const int percent = total ? int(std::min(99u, pmcs::warm_done.load() * 100u / total)) : 0;
-          if (shown != percent || ++refresh >= 15) {
-            pmcs::draw_warmup(R.tv.window, percent);
-            shown = percent;
-            refresh = 0;
-          }
-        }
-        pmcs::draw_warmup(R.tv.window, 100);
-      }
-      const auto result = prepared.get();
-      LOG("[pmcs] Vulkan startup: %zu prepared, %zu failed", result.ready, result.failed);
+      // The SPIR-V map belongs to the renderer. Finish seeding it before the
+      // first draw, but let the independent driver compiles overlap the title.
+      LOG("[pmcs] preloaded %zu SPIR-V entries", vk::preload_shader_cache());
 #endif
     } catch (const std::exception& error) {
       LOG("[vulkan warmup] could not start worker: %s", error.what());
@@ -4436,6 +4417,16 @@ static void present_generated(bool tvShown) {
 void swap() {
 #ifdef PMCS_CNFP01
   const uint64_t pmcsSwapStartNs = pmcs_stutter::now_ns();
+  // A draw may have claimed a queued recipe. Hand input back at a frame
+  // boundary only once both the startup worker and demand compilers are done.
+  if (pmcs::warmup.load() == pmcs::WarmupStage::Drained &&
+      !pipeline_demand_active() && !vk::shader_compiler_active()) {
+    const auto result = finish_pipeline_warmup();
+    pmcs::warmup = pmcs::WarmupStage::Idle;
+    ++g_surface_epoch; // release cached transparent title-prompt views
+    LOG("[pmcs] Vulkan startup: %zu prepared, %zu failed at frame %llu",
+        result.ready, result.failed, (unsigned long long)R.frame + 1);
+  }
 #endif
 #ifdef WWHD_VK_SMOOTH
   const uint64_t swapPartStarted = frame_breakdown::begin();  // (frame_breakdown.h)
@@ -6011,16 +6002,10 @@ static void init_device(std::vector<const char *> extensions,
       R.queueFamily,R.secondaryQueueFamily);
 #endif
 #ifdef PMCS_CNFP01
+  pmcs::warmup = pmcs::WarmupStage::Idle;
   pmcs::warm_done = pmcs::warm_total = 0;
-  if (SDL_IsMainThread()) {
-    SDL_PumpEvents();
-    pmcs::draw_warmup(R.tv.window, 0);
-  }
 #endif
   init_pipeline_cache();
-#ifdef PMCS_CNFP01
-  if (SDL_IsMainThread()) pmcs::draw_warmup(R.tv.window, -1);
-#endif
   {
     // WWHD_VK_SUBMISSION_POOL (submission_pool.h): slots created now; overflow adds more up to 16 only
     // while a captured tail holds the next slot

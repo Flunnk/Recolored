@@ -232,15 +232,192 @@ def sarc(b):
         yield name, b[doff + s:doff + t]
 
 
+PMCS_LZ11_MAX_SIZE = 128 * 1024 * 1024
+
+
+def _is_pmcs_lz11(b):
+    """True when b starts with Color Splash's 16-byte LZ11 header."""
+    if len(b) < 16 or b[8] != 0x13 or b[12] != 0x11:
+        return False
+    sz0, sz1 = struct.unpack_from("<II", b, 0)
+    sz2 = b[13] | (b[14] << 8) | (b[15] << 16)
+    return 0 < sz2 <= PMCS_LZ11_MAX_SIZE and sz0 == sz2 and sz1 == sz2
+
+
+def lz11_pmcs(b):
+    """Decode Color Splash's 16-byte wrapped Nintendo LZ11 stream."""
+    if not _is_pmcs_lz11(b):
+        raise ValueError("not a Color Splash LZ11 stream")
+    sz = b[13] | (b[14] << 8) | (b[15] << 16)
+    out = bytearray()
+    i = 16
+    n = len(b)
+    while len(out) < sz:
+        if i >= n:
+            raise ValueError("truncated LZ11 stream")
+        flags = b[i]
+        i += 1
+        for bit in range(7, -1, -1):
+            if len(out) >= sz:
+                break
+            if not (flags & (1 << bit)):
+                if i >= n:
+                    raise ValueError("truncated LZ11 literal")
+                out.append(b[i])
+                i += 1
+            else:
+                if i + 1 >= n:
+                    raise ValueError("truncated LZ11 backref")
+                b0 = b[i]
+                ind = b0 >> 4
+                if ind == 0:
+                    if i + 2 >= n:
+                        raise ValueError("truncated LZ11 backref")
+                    b1, b2 = b[i + 1], b[i + 2]
+                    i += 3
+                    length = (((b0 & 0xF) << 4) | (b1 >> 4)) + 0x11
+                    disp = (((b1 & 0xF) << 8) | b2) + 1
+                elif ind == 1:
+                    if i + 3 >= n:
+                        raise ValueError("truncated LZ11 backref")
+                    b1, b2, b3 = b[i + 1], b[i + 2], b[i + 3]
+                    i += 4
+                    length = (((b0 & 0xF) << 12) | (b1 << 4) | (b2 >> 4)) + 0x111
+                    disp = (((b2 & 0xF) << 8) | b3) + 1
+                else:
+                    b1 = b[i + 1]
+                    i += 2
+                    length = ind + 1
+                    disp = (((b0 & 0xF) << 8) | b1) + 1
+                if disp > len(out):
+                    raise ValueError("invalid LZ11 backreference distance")
+                remaining = sz - len(out)
+                if length > remaining:
+                    length = remaining
+                if disp >= length:
+                    start = len(out) - disp
+                    out.extend(out[start:start + length])
+                else:
+                    for _ in range(length):
+                        out.append(out[-disp])
+    return bytes(out)
+
+
 def walk(b, path):
-    """yield (path, bytes) for every file inside Yaz0/SARC nesting"""
+    """yield (path, bytes) for every file inside Yaz0/SARC/PMCS-LZ11 nesting"""
     if b[:4] == b"Yaz0":
         yield from walk(yaz0(b), path)
     elif b[:4] == b"SARC":
         for n, f in sarc(b):
             yield from walk(f, path + "/" + n)
+    elif _is_pmcs_lz11(b):
+        yield from walk(lz11_pmcs(b), path)
     else:
         yield path, b
+
+
+def _bfsha_pm4_regs(pm4):
+    """Extract context register map from big-endian PM4 Type-3 packets."""
+    regs = {}
+    n = len(pm4) // 4
+    if not n:
+        return regs
+    words = struct.unpack_from(">%dI" % n, pm4, 0)
+    i = 0
+    while i < n:
+        hdr = words[i]
+        pkt_type = hdr >> 30
+        if pkt_type != 3:
+            break
+        cnt = ((hdr >> 16) & 0x3FFF) + 1
+        op = (hdr >> 8) & 0xFF
+        if i + 1 + cnt > n:
+            break
+        if op == 0x69:  # IT_SET_CONTEXT_REG
+            base = 0xA000 + (words[i + 1] & 0xFFFF)
+            for k in range(cnt - 1):
+                regs[base + k] = words[i + 2 + k]
+        # op 0x6C (IT_SET_LOOP_CONST) and 0x46 (IT_EVENT_WRITE) are not part of own_block()
+        i += 1 + cnt
+    return regs
+
+
+def bfsha_shaders(b):
+    """yield (type, register words, microcode) for every vertex/pixel shader in an FSHA v3.5.0.4 binary"""
+    size = len(b)
+    if size < 0x30 or b[:4] != b"FSHA" or struct.unpack_from(">H", b, 8)[0] != 0xFEFF:
+        return
+
+    def rel(off):
+        if off < 0 or off + 4 > size:
+            return 0
+        v = struct.unpack_from(">i", b, off)[0]
+        if not v:
+            return 0
+        target = off + v
+        return target if 0 < target < size else 0
+
+    dic_off = rel(0x2C)
+    if not dic_off or dic_off + 8 > size:
+        return
+    _, model_cnt = struct.unpack_from(">II", b, dic_off)
+    if dic_off + 8 + (model_cnt + 1) * 16 > size:
+        return
+    for mi in range(1, model_cnt + 1):
+        entry = dic_off + 8 + mi * 16
+        moff = rel(entry + 12)
+        if not moff or moff + 0x5C > size:
+            continue
+        prog_cnt = struct.unpack_from(">H", b, moff + 0x06)[0]
+        prog_arr = rel(moff + 0x58)
+        if not prog_arr or prog_arr + prog_cnt * 0x4C > size:
+            continue
+        for j in range(prog_cnt):
+            poff = prog_arr + j * 0x4C
+            for typ, field_off in ((VS, 0x34), (PS, 0x40)):
+                soff = rel(poff + field_off)
+                if not soff or soff + 0x18 > size:
+                    continue
+                code_sz, pm4_sz = struct.unpack_from(">II", b, soff + 0x08)
+                code_off = rel(soff + 0x10)
+                pm4_off = rel(soff + 0x14)
+                if not code_sz or not code_off or code_off + code_sz > size:
+                    continue
+                if pm4_sz and (not pm4_off or pm4_off + pm4_sz > size):
+                    continue
+                pm4 = _bfsha_pm4_regs(b[pm4_off:pm4_off + pm4_sz]) if pm4_sz else {}
+                if typ == VS:
+                    w = [0] * 52
+                    w[0] = pm4.get(0xA21A, 0)
+                    w[1] = pm4.get(0xA2A1, 0)
+                    w[2] = pm4.get(0xA1B1, 0)
+                    out_ids = [idx for idx in range(10) if (0xA185 + idx) in pm4]
+                    if out_ids:
+                        w[3] = max(out_ids) + 1
+                        for idx in out_ids:
+                            w[4 + idx] = pm4[0xA185 + idx]
+                    w[14] = pm4.get(0xA207, 0)
+                    sems = [idx for idx in range(32) if (0xA0E0 + idx) in pm4]
+                    if sems:
+                        w[16] = max(sems) + 1
+                        for idx in sems:
+                            w[17 + idx] = pm4[0xA0E0 + idx]
+                else:
+                    w = [0] * 41
+                    w[0] = pm4.get(0xA214, 0)
+                    w[1] = pm4.get(0xA215, 0)
+                    w[2] = pm4.get(0xA1B3, 0)
+                    w[3] = pm4.get(0xA1B4, 0)
+                    ins = [idx for idx in range(32) if (0xA191 + idx) in pm4]
+                    if ins:
+                        w[4] = max(ins) + 1
+                        for idx in ins:
+                            w[5 + idx] = pm4[0xA191 + idx]
+                    w[37] = pm4.get(0xA08F, 0)
+                    w[38] = pm4.get(0xA1E8, 0)
+                    w[39] = pm4.get(0xA203, 0)
+                    w[40] = pm4.get(0xA1B6, 0)
+                yield typ, w, b[code_off:code_off + code_sz]
 
 
 def sharcfb_shaders(b):
@@ -268,9 +445,107 @@ def sharcfb_shaders(b):
         yield typ, [w(4 * i) for i in range(nregs)], data[ptr:ptr + size_c]
 
 
+def gsh_shaders(b):
+    """yield (type, register words, microcode) for every GX2 vertex/pixel shader in embedded Gfx2 containers"""
+    size = len(b)
+    pos = 0
+    while True:
+        pos = b.find(b"Gfx2", pos)
+        if pos < 0 or pos + 0x20 > size:
+            break
+        hdr_sz = struct.unpack_from(">I", b, pos + 4)[0]
+        if hdr_sz != 0x20:
+            pos += 4
+            continue
+        cur = pos + hdr_sz
+        cur_vs = cur_ps = None
+        while cur + 0x20 <= size and b[cur:cur + 4] == b"BLK{":
+            bhdr, _bmaj, _bmin, btype, bdata_sz, _bid, _bidx = struct.unpack_from(">7I", b, cur + 4)
+            data_start = cur + bhdr
+            data_end = data_start + bdata_sz
+            if bhdr < 0x20 or data_end > size:
+                break
+            bdata = b[data_start:data_end]
+            if btype == 3 and len(bdata) >= 0xDC:
+                cur_vs = list(struct.unpack_from(">52I", bdata, 0))
+            elif btype == 5 and cur_vs is not None:
+                if bdata:
+                    yield VS, cur_vs, bdata
+                cur_vs = None
+            elif btype == 6 and len(bdata) >= 0xAC:
+                cur_ps = list(struct.unpack_from(">41I", bdata, 0))
+            elif btype == 7 and cur_ps is not None:
+                if bdata:
+                    yield PS, cur_ps, bdata
+                cur_ps = None
+            elif btype == 1:
+                cur = data_end
+                break
+            cur = data_end
+        pos = max(pos + 4, cur)
+
+
+def rpx_shaders(b):
+    """yield (type, register words, microcode) for static GX2 shader structs embedded in a big-endian RPX/ELF"""
+    size = len(b)
+    if size < 0x34 or b[:4] != b"\x7fELF" or b[4] != 1 or b[5] != 2:
+        return
+    shoff = struct.unpack_from(">I", b, 0x20)[0]
+    shentsz, shnum = struct.unpack_from(">HH", b, 0x2E)
+    if shentsz < 40 or shoff + shentsz * shnum > size:
+        return
+    secs = []
+    for i in range(shnum):
+        so = shoff + i * shentsz
+        _, _, sh_flags, sh_addr, sh_offset, sh_size = struct.unpack_from(">6I", b, so)
+        if not sh_size or not sh_offset or not sh_addr or sh_offset + sh_size > size:
+            continue
+        raw = b[sh_offset:sh_offset + sh_size]
+        if sh_flags & 0x08000000:  # SHF_RPL_ZLIB
+            if len(raw) < 4:
+                continue
+            try:
+                raw = zlib.decompress(raw[4:])
+            except zlib.error:
+                continue
+        secs.append((sh_addr, sh_flags, raw))
+
+    def read_vaddr(vaddr, sz):
+        for a, _, r in secs:
+            if a <= vaddr and vaddr + sz <= a + len(r):
+                return r[vaddr - a:vaddr - a + sz]
+        return None
+
+    for _sh_addr, sh_flags, raw in secs:
+        if not (sh_flags & 2) or (sh_flags & 4):
+            continue
+        n = len(raw)
+        for off in range(4, n - 4, 4):
+            ptr = struct.unpack_from(">I", raw, off)[0]
+            if (ptr & 0xFF) != 0 or ptr < 0x02000000:
+                continue
+            sz = struct.unpack_from(">I", raw, off - 4)[0]
+            if not (0x20 <= sz <= 0x40000 and (sz & 7) == 0):
+                continue
+            code = read_vaddr(ptr, sz)
+            if code is None:
+                continue
+            if off >= 0xD4 and off + 0x60 <= n:
+                w = list(struct.unpack_from(">52I", raw, off - 0xD4))
+                mode = struct.unpack_from(">I", raw, off + 4)[0]
+                if w[0] != 0 and w[1] <= 1 and w[3] <= 10 and w[16] <= 32 and (w[3] > 0 or w[16] > 0) and mode <= 2:
+                    yield VS, w, code
+                    continue
+            if off >= 0xA8 and off + 0x40 <= n:
+                w = list(struct.unpack_from(">41I", raw, off - 0xA8))
+                if w[0] != 0 and w[1] != 0 and w[2] != 0 and (w[2] & 0x3F) <= 32 and w[4] <= 32 and w[40] <= 1:
+                    yield PS, w, code
+
+
 def archive_files(game):
     return [f for f in sorted(glob.glob(os.path.join(glob.escape(game), "**", "*"), recursive=True))
-            if os.path.isfile(f) and f.endswith((".szs", ".pack", ".sarc", ".sharcfb"))]
+            if os.path.isfile(f) and f.lower().endswith(
+                (".szs", ".pack", ".sarc", ".sharcfb", ".bfsha", ".bfsha.lz", ".ptcl.lz", ".gsh", ".rpx"))]
 
 
 def scan_archive(f, game):
@@ -280,6 +555,12 @@ def scan_archive(f, game):
         data = stream.read()
     for path, b in walk(data, os.path.relpath(f, game)):
         for typ, regs, code in sharcfb_shaders(b):
+            found.setdefault((typ, code), (regs, path))
+        for typ, regs, code in bfsha_shaders(b):
+            found.setdefault((typ, code), (regs, path))
+        for typ, regs, code in gsh_shaders(b):
+            found.setdefault((typ, code), (regs, path))
+        for typ, regs, code in rpx_shaders(b):
             found.setdefault((typ, code), (regs, path))
     return found
 
@@ -767,10 +1048,13 @@ def user_config_dirs(environ=None, platform=None, root=ROOT):
     out = []
     if environ.get("WWHD_USER_DIR"):
         out.append(environ["WWHD_USER_DIR"])
-    out += [os.path.join(root, "data", "user"), os.path.join(root, "user")]
+    out += [os.path.join(root, "data", "user"), os.path.join(root, "user"),
+            os.path.join(root, "data-pmcs", "user")]
     if platform == "darwin":
         out.append(os.path.join(home, "Library", "Application Support", "WWHD"))
     elif platform.startswith("win"):
+        if environ.get("LOCALAPPDATA"):
+            out.append(os.path.join(environ["LOCALAPPDATA"], "Recolored", "user"))
         if environ.get("APPDATA"):
             out.append(os.path.join(environ["APPDATA"], "WWHD"))
     else:
@@ -786,12 +1070,13 @@ def user_config_dirs(environ=None, platform=None, root=ROOT):
 
 
 def cache_files_in(directory):
-    """The recipe caches in one folder: shaders.bin and the Vulkan *.recipes databases. Never the
-    driver pipeline caches (*.bin) or the SPIR-V folder (vulkan-shaders/)."""
+    """The recipe caches in one folder: shaders.bin, vk-states.bin and the Vulkan *.recipes databases.
+    Never the driver pipeline caches (*.bin) or the SPIR-V folder (vulkan-shaders/)."""
     files = []
-    metal = os.path.join(directory, "shaders.bin")
-    if os.path.isfile(metal):
-        files.append(metal)
+    for name in ("shaders.bin", "vk-states.bin"):
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate):
+            files.append(candidate)
     files += sorted(f for f in glob.glob(os.path.join(glob.escape(directory), "*.recipes")) if os.path.isfile(f))
     return files
 
@@ -804,7 +1089,8 @@ def find_player_caches(source=None, environ=None, platform=None, root=ROOT):
             return os.path.dirname(source) or ".", [source]
         live = os.path.join(source, "shader-prebuild", "live")
         for d in (source, live, os.path.join(source, "user", "shader-prebuild", "live"),
-                  os.path.join(source, "data", "user", "shader-prebuild", "live")):
+                  os.path.join(source, "data", "user", "shader-prebuild", "live"),
+                  os.path.join(source, "data-pmcs", "user", "shader-prebuild", "live")):
             if os.path.isdir(d) and cache_files_in(d):
                 return d, cache_files_in(d)
         return source, []
@@ -1128,7 +1414,7 @@ def game_bytes_found(blobs, game, jobs=1):
         windows.update(w for w in (blob[i:i + GAME_BYTES_WINDOW] for i in range(len(blob) - GAME_BYTES_WINDOW + 1))
                        if len(set(w)) >= 5)
     programs = [code for (_, code) in game_shaders(game, jobs=jobs)]
-    for rel in template_format.SEAL_KEY_FILES:
+    for rel in template_format.seal_key_files(game):
         content = os.path.join(game, "content") if os.path.isdir(os.path.join(game, "content")) else game
         with open(os.path.join(content, *rel.split("/")), "rb") as f:
             programs.append(f.read())

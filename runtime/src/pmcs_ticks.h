@@ -220,16 +220,42 @@ struct RepeatSamples {
 struct IntegerTimer {
     TickBudget ticks;
     float expected{};
+    float previous{};
     bool running{};
 
     float advance(float current, float delta, int direction) {
         // A script can restart a countdown at the same guest address.
         if (running && current != expected) ticks = {};
         running = true;
+        previous = current;
         expected = current + direction * ticks.advance(delta);
         return expected;
     }
+
+    bool crossed_up(uint32_t target) const {
+        return running && previous < float(target) && expected >= float(target);
+    }
 };
+
+struct CountupStep {
+    uint32_t value;
+    bool hitTarget;
+};
+
+// Advance a 30 Hz integer count-up timer. When capAtTarget is true and cur < target,
+// clamps value at target so a frame hitch cannot overshoot a one-shot equality check.
+// hitTarget is true iff the counter crossed target on this step (cur < target && next >= target).
+inline CountupStep advance_countup_30hz(IntegerTimer& timer, uint32_t cur, float delta30,
+                                        uint32_t target = 0u, bool capAtTarget = false) {
+    const float raw = timer.advance(float(cur), delta30, +1);
+    uint32_t next = raw > 0.0f ? uint32_t(raw) : 0u;
+    if (capAtTarget && target > 0u && cur < target && next > target) {
+        next = target;
+        timer.expected = float(next);
+    }
+    const bool hit = (target > 0u) && (cur < target) && (next >= target);
+    return {next, hit};
+}
 
 // Smooth fractional pacing for unscaled 30 Hz fixed-stride/fixed-frame moves
 // such as fld::player::UpdateMove(int frame). Guarantees exact total distance
@@ -306,11 +332,12 @@ struct ScriptWaitFrameDelta {
     bool active{};
     bool readyValid{};
 
-    void record_wait(double left, double delta60, double next, bool first, uint64_t tick) {
+    void record_wait_for(double left, double target, double tol,
+                         double delta60, double next, bool first, uint64_t tick) {
         if (first) {
             readyValid = false;
             consumeTick = 0;
-            if (std::abs(left - 1.0) <= 1e-4) {
+            if (target > 0.0 && std::abs(left - target) <= tol) {
                 active = true;
                 accum60 = 0.0;
             } else {
@@ -333,6 +360,21 @@ struct ScriptWaitFrameDelta {
             active = false;
             accum60 = 0.0;
         }
+    }
+
+    void record_wait(double left, double delta60, double next, bool first, uint64_t tick) {
+        record_wait_for(left, 1.0, 1e-4, delta60, next, first, tick);
+    }
+
+    void record_wait_msec(double leftMs, double delta60, double nextMs, double msPerFrame,
+                          bool first, uint64_t tick) {
+        record_wait_for(leftMs, msPerFrame, 0.1, delta60, nextMs, first, tick);
+    }
+
+    static double step_wait_msec(double leftMs, double stepMs) {
+        const double next = leftMs - stepMs;
+        // Snap tiny float32 rounding residuals (e.g. 16.666666f - 4*4.1666665f at 240 FPS) to 0.
+        return (next > 0.0 && next <= 1e-3) ? 0.0 : next;
     }
 
     float consume_frame_count(float orig, uint64_t tick) {

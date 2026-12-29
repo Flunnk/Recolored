@@ -828,10 +828,18 @@ extern "C" void pmcs_expand_layout_place(Cpu* c) {
 
 extern "C" void pmcs_expand_layout_part_place(Cpu* c) {
     using namespace pmcs::expand;
-    if (!g_view.on()) return;
+    const uint32_t matrix = c->r[1] + 0x10u;
+    if (!g_view.on()) {
+        Scale clamp{1.0f, 1.0f};
+        if (std::hypot(ldf32(matrix + 0x00u), ldf32(matrix + 0x04u), ldf32(matrix + 0x08u)) < 0.01f)
+            clamp.x = 0.0f;
+        if (std::hypot(ldf32(matrix + 0x10u), ldf32(matrix + 0x14u), ldf32(matrix + 0x18u)) < 0.01f)
+            clamp.y = 0.0f;
+        if (clamp.x == 0.0f || clamp.y == 0.0f) scale_rows(matrix, clamp);
+        return;
+    }
     const uint32_t layout = c->r[29];
     const uint32_t node = c->r[30];
-    const uint32_t matrix = c->r[1] + 0x10u;
     const LayoutKind kind = layout_kind(layout);
     const uint32_t inner = ok(node, 0x10u) ? ld32(node + 0x0Cu) : 0u;
     const uint32_t partModel = ok(node, 0x14u) ? ld32(node + 0x10u) : 0u;
@@ -877,6 +885,9 @@ extern "C" void pmcs_expand_layout_part_place(Cpu* c) {
             place_monitor(matrix, partModel, to, sc);
         } else {
             if (!std::strcmp(nm, "l_PnlSpace")) sc = pmcs::expand_math::table(sc, to);
+            if (std::hypot(ldf32(matrix + 0x00u), ldf32(matrix + 0x04u), ldf32(matrix + 0x08u)) < 0.01f) {
+                sc.x = 0.0f;
+            }
             if (std::hypot(ldf32(matrix + 0x10u), ldf32(matrix + 0x14u), ldf32(matrix + 0x18u)) < 0.01f) {
                 sc.y = 0.0f;
             }

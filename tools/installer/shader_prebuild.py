@@ -60,10 +60,15 @@ def file_hash(path):
     return h.hexdigest()
 
 
+def _is_shader_input(path):
+    name = path.name.lower()
+    return (path.suffix.lower() in ('.sharcfb', '.rpx', '.szs', '.pack', '.sarc', '.bfsha', '.gsh')
+            or name.endswith(('.bfsha.lz', '.ptcl.lz')))
+
+
 def identity(game, template, package, renderer):
     game = Path(game)
-    archives = sorted(p for p in game.rglob('*') if p.is_file() and
-                      p.suffix.lower() in ('.sharcfb', '.rpx', '.szs', '.pack', '.sarc'))
+    archives = sorted(p for p in game.rglob('*') if p.is_file() and _is_shader_input(p))
     if not archives:
         raise ValueError('No game shader archives or executable found')
     return dict(schema=SCHEMA, renderer=renderer,
@@ -104,7 +109,7 @@ def launch_identity(game, template, package, runtime):
     game = Path(game)
     pipeline = pipeline_identity_of(runtime) if runtime else None
     value = dict(game={p.relative_to(game).as_posix(): metadata(p) for p in sorted(game.rglob('*'))
-                       if p.is_file() and p.suffix.lower() in ('.sharcfb', '.rpx', '.szs', '.pack', '.sarc')},
+                       if p.is_file() and _is_shader_input(p)},
                  template=metadata(template), translator=metadata(Path(package) / 'tools/shaderprep.py'),
                  format=metadata(Path(package) / 'tools/shaderprep_format.py') if (Path(package) / 'tools/shaderprep_format.py').is_file() else None)
     if pipeline:

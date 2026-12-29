@@ -20,6 +20,8 @@
 #include "pmcs_state_trace.h"
 #ifdef PMCS_CNFP01
 #include "pmcs_hd_ui.h"
+#include "pmcs_boot.h"
+#include "pmcs_prompts.h"
 #include "../../pmcs_query.h"
 #include "../../pmcs_stage.h"
 #include "pmcs_stutter_log.h"
@@ -3629,6 +3631,17 @@ static bool pmcs_water_material(const uint32_t* tex) {
 static VkImageView stage_texture_view(Surface* s, const uint32_t* tex, const vk::Shader* sh, uint32_t unit) {
   const auto* words = tex + unit * 7;
 #ifdef PMCS_CNFP01
+  // Both the original and the remapped HD prompt retain the guest hash.
+  // Use a transparent view while locked, leaving both textures intact.
+  const uint32_t guestWidth = (words[0] >> 19) + 1, guestHeight = (words[1] & 8191) + 1;
+  if (!sh->vertex && guestWidth == 700 && guestHeight == 66 && (words[1] >> 26) == 0x33 &&
+      pmcs::warming() && pmcs::prompts::classify_picture(s->contentHash, guestWidth, guestHeight, 0x433)
+          == pmcs::prompts::TargetKind::TitlePushA) {
+    uint32_t hidden[7];
+    memcpy(hidden, words, sizeof hidden);
+    hidden[4] = (hidden[4] & ~0x0fff0000u) | (0x924u << 16); // ZERO,ZERO,ZERO,ZERO
+    return sampled_texture_view(s, hidden);
+  }
   // Only repair BC4 sampled as RGB(A) or RGB1. Preserve intentional
   // scalar selectors and every multi-channel colour/normal/foam texture.
   const unsigned selectors = (words[4] >> 16) & 0xfff;

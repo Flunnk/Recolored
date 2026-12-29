@@ -1124,6 +1124,17 @@ extern "C" double pmcs_wheel_wait(unsigned context, double left, double delta60)
     return next;
 }
 
+extern "C" double pmcs_wait_msec(unsigned context, double leftMs, double stepMs, double msPerFrame) {
+    if (!pmcs::native_mode() || pmcs::effective_guest_fps() == 30)
+        return leftMs - stepMs;
+    const bool first = (ld32(context + 0x68) & 0x80000000u) != 0;
+    const double next = pmcs::ScriptWaitFrameDelta::step_wait_msec(leftMs, stepMs);
+    const double delta60 = (msPerFrame > 0.0) ? (stepMs / msPerFrame) : 0.0;
+    const uint64_t tick = pmcs::logicTicks.load(std::memory_order_relaxed);
+    wait_frame_entry_at(context).clock.record_wait_msec(leftMs, delta60, next, msPerFrame, first, tick);
+    return next;
+}
+
 extern "C" void pmcs_script_fc_ctx(unsigned context) {
     scriptFrameCountCtx = context;
 }
@@ -1237,12 +1248,36 @@ extern "C" uint32_t pmcs_countdown_30hz(unsigned key, uint32_t cur) {
 // 30 Hz fractional pacing for unscaled +1/frame unsigned counters (e.g. PMeterLayout holds +0x4E8
 // and flying hammer-scrap orb frame counter +0x18). Auto-resets remainder on state resets.
 extern "C" uint32_t pmcs_countup_30hz(unsigned key, uint32_t cur) {
-    if (!pmcs::native_mode()) {
+    if (!pmcs::native_mode() || pmcs::effective_guest_fps() == 30) {
         clocks.counters.erase(key);
         return cur + 1u;
     }
     const float next = clock_at(clocks.counters, key).advance(float(cur), pmcs_delta30(), +1);
     return uint32_t(next < 0.0f ? 0.0f : next);
+}
+
+// Capped 30 Hz integer count-up for one-shot `counter == cap` triggers (e.g. pull camera timers).
+// Prevents a frame hitch (delta30 > 1.0) from jumping past `cap` while preserving 30 FPS bit-identically.
+extern "C" uint32_t pmcs_countup_30hz_cap(unsigned key, uint32_t cur, uint32_t cap) {
+    if (!pmcs::native_mode() || pmcs::effective_guest_fps() == 30) {
+        clocks.counters.erase(key);
+        return cur + 1u;
+    }
+    auto& timer = clock_at(clocks.counters, key);
+    return pmcs::advance_countup_30hz(timer, cur, pmcs_delta30(), cap, true).value;
+}
+
+// Edge-triggered equality check paired with pmcs_countup_30hz for `counter == target` side effects
+// (e.g. f_0231DE20 prompt clear at frame 10). Fires once on crossing (prev < target && next >= target),
+// preventing both multi-frame re-triggers at high FPS and missed triggers on frame hitches.
+extern "C" int pmcs_countup_30hz_eq(unsigned key, uint32_t cur, uint32_t target) {
+    if (!pmcs::native_mode() || pmcs::effective_guest_fps() == 30) {
+        return cur == target ? 1 : 0;
+    }
+    sync_clocks_epoch();
+    auto it = clocks.counters.find(key);
+    if (it == clocks.counters.end()) return cur == target ? 1 : 0;
+    return it->second.clock.crossed_up(target) ? 1 : 0;
 }
 
 // Battle card menu state-transition wait counter (+1/frame in f_0242FFF8).
@@ -1256,14 +1291,17 @@ extern "C" uint32_t pmcs_battle_menu_wait_inc(unsigned key, uint32_t cur) {
     return uint32_t(next < 0.0f ? 0.0f : next);
 }
 
-// Battle card menu .bflyt layout animation playback speed multiplier.
-// Preserves authentic speed outside the battle card menu; inside it, applies fastBattleMenu scale
-// (and normalizes clockless animations by delta30).
-extern "C" float pmcs_battle_menu_anim_speed(int inBattleMenu, unsigned animArr, unsigned slot, float baseSpeed) {
-    if (!inBattleMenu) return baseSpeed;
+// Battle card menu & Battle Spin .bflyt layout animation playback speed multiplier.
+// callerMode: 0 = other (unchanged), 1 = battle card menu, 2 = Battle Spin (normalize clockless by delta30).
+extern "C" float pmcs_battle_menu_anim_speed(int callerMode, unsigned animArr, unsigned slot, float baseSpeed) {
+    if (callerMode == 0) return baseSpeed;
     const uint32_t list = animArr ? ld32(animArr) : 0u;
     const uint32_t anim = list ? (list + ((slot << 8) & 0xFFFFFF00u)) : 0u;
     const bool hasClock = anim && ld32(anim + 0x70u) != 0u;
+    if (callerMode == 2) {
+        if (!pmcs::native_mode() || hasClock) return baseSpeed;
+        return baseSpeed * pmcs_delta30();
+    }
     const float mult = hasClock ? pmcs::battle_menu_scale() : pmcs_battle_menu_delta30();
     return baseSpeed * mult;
 }

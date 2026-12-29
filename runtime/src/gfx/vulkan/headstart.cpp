@@ -17,7 +17,8 @@
 #include "../warm_progress.h"
 #include "../headstart_limits.h"
 #include "../metal_recipe_keys.h"
-#include <zlib.h>
+#include "../shader_prebuild.h"
+#include "cache_zlib.h"
 #include <array>
 #include <atomic>
 #include <algorithm>
@@ -42,6 +43,80 @@ struct Recording {
   bool stopped = false;
 };
 Recording& recording() { static Recording value; return value; }
+std::atomic<bool> g_warming{false};
+
+#ifdef PMCS_CNFP01
+constexpr size_t kLiveStatePendingCap = 32 * 1024 * 1024;
+constexpr uint64_t kLiveStateFileCap = 64 * 1024 * 1024;
+constexpr uint64_t kLiveIdsFileCap = 8 * 1024 * 1024;  // 1M uint64_t IDs
+
+struct LiveStateRecorder {
+  std::mutex mutex;
+  bool loaded = false;
+  std::unordered_set<uint64_t> seen;
+  std::vector<std::pair<uint32_t, std::vector<uint8_t>>> pending;
+  std::vector<uint64_t> pendingIds;
+  size_t pendingBytes = 0;
+  std::atomic<size_t> totalCount{0};
+  std::atomic<size_t> sessionCount{0};
+};
+LiveStateRecorder& live_recorder() { static LiveStateRecorder value; return value; }
+
+uint32_t word(const uint8_t* p);
+
+std::string live_state_path() {
+  if (const auto rec = path_environment_utf8("WWHD_VK_RECIPE_RECORD"); rec && *rec == "0") return {};
+  if (const auto dir = path_environment_utf8("WWHD_VK_PIPELINE_CACHE_DIR"); dir && !dir->empty()) {
+    const auto p = (std::filesystem::u8path(*dir) / "vk-states.bin").u8string();
+    return std::string(p.begin(), p.end());
+  }
+  // Respect an explicit single-file pipeline cache override (isolated test/record runs).
+  if (const auto file = path_environment_utf8("WWHD_VK_PIPELINE_CACHE"); file && !file->empty()) return {};
+  const auto p = (shaderprebuild::root() / "live" / "vk-states.bin").u8string();
+  return std::string(p.begin(), p.end());
+}
+
+std::string live_ids_path() {
+  const std::string bin = live_state_path();
+  if (bin.empty()) return {};
+  const auto p = (std::filesystem::u8path(bin).parent_path() / "vk-states.ids").u8string();
+  return std::string(p.begin(), p.end());
+}
+
+uint64_t live_state_key(bool vertex, uint64_t pipelineId) {
+  return pipelineId ^ (vertex ? 0x9E3779B97F4A7C15ull : 0ull);
+}
+
+void load_existing_live_states_locked(LiveStateRecorder& live) {
+  if (live.loaded) return;
+  live.loaded = true;
+  const std::string idsPath = live_ids_path();
+  if (idsPath.empty()) return;
+  try {
+    const auto src = std::filesystem::u8path(idsPath);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(src, ec)) return;
+    const uint64_t fsize = std::filesystem::file_size(src, ec);
+    if (ec || fsize < 8 || fsize > kLiveIdsFileCap) return;
+    std::unique_ptr<FILE, decltype(&std::fclose)> file(open_utf8_file(idsPath, "rb"), &std::fclose);
+    if (!file) return;
+    const size_t count = static_cast<size_t>(fsize / 8);
+    std::vector<uint8_t> data(count * 8);
+    const size_t got = std::fread(data.data(), 1, data.size(), file.get());
+    const size_t entries = got / 8;
+    for (size_t i = 0; i < entries; ++i) {
+      uint64_t id = 0;
+      const uint8_t* p = data.data() + i * 8;
+      for (int b = 0; b < 8; ++b) id |= uint64_t(p[b]) << (8 * b);
+      live.seen.insert(id);
+    }
+    live.totalCount.store(live.seen.size(), std::memory_order_relaxed);
+  } catch (...) {
+    // Keep going cleanly even if an existing vk-states.ids cannot be read.
+  }
+}
+#endif
+
 void append_word(std::vector<uint8_t>& out, uint32_t value) {
   for (int i = 0; i < 4; ++i) out.push_back(uint8_t(value >> (8 * i)));
 }
@@ -139,6 +214,67 @@ void record_headstart_shader(const uint32_t* regs, bool vertex, bool linkedVerte
   recorder.records.emplace_back(linkedVertex ? 6 : 1, std::move(raw));
 }
 
+void record_live_shader_state(const uint32_t* regs, bool vertex, bool linkedVertex, uint64_t pipelineId) {
+#ifdef PMCS_CNFP01
+  if (g_warming.load(std::memory_order_relaxed) || !pipelineId || live_state_path().empty()) return;
+  const uint64_t key = live_state_key(vertex, pipelineId);
+  auto& live = live_recorder();
+  {
+    std::lock_guard lock(live.mutex);
+    load_existing_live_states_locked(live);
+    if (live.seen.count(key)) return;
+  }
+  const uint32_t start = vertex ? mmSQ_PGM_START_VS : mmSQ_PGM_START_PS;
+  const uint32_t address = regs[start] << 8, size = regs[start + 1] << 3;
+  const uint32_t fetchAddress = regs[mmSQ_PGM_START_FS] << 8;
+  if (!size || size > 1024 * 1024 || uint64_t(address) + size > 0x100000000ull) return;
+  linkedVertex &= !vertex;
+  const uint32_t vsAddress = regs[mmSQ_PGM_START_VS] << 8;
+  const uint32_t vsSize = linkedVertex ? regs[mmSQ_PGM_START_VS + 1] << 3 : 0;
+  if (linkedVertex && (!vsSize || vsSize > 1024 * 1024 || uint64_t(vsAddress) + vsSize > 0x100000000ull)) return;
+  uint32_t fetchSize = 0;
+  if (fetchAddress) {
+    if (ld32(fetchAddress) == 0x57574653) {
+      uint32_t count = ld32(fetchAddress + 4);
+      if (count > 64) return;
+      fetchSize = 16 + count * 16;
+    } else fetchSize = regs[mmSQ_PGM_START_FS + 1] << 3;
+    if (!fetchSize || fetchSize > 4096 || uint64_t(fetchAddress) + fetchSize > 0x100000000ull) return;
+  }
+  const uint32_t recType = linkedVertex ? 6 : 1;
+  auto keep_reg = [](uint32_t i) {
+    return i != mmSQ_PGM_START_VS && i != mmSQ_PGM_START_PS && i != mmSQ_PGM_START_FS &&
+           !(i >= 0xC000 && i < 0xE000) &&
+           !(i >= 0xE250 && i < 0xE2C0) &&  // PS uniform buffer RAM addresses
+           !(i >= 0xE7E0 && i < 0xE930) &&  // VS uniform + vertex attribute RAM addresses
+           !(i >= 0xECB0 && i < 0xED20);    // GS uniform buffer RAM addresses
+  };
+  std::vector<uint8_t> raw;
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < 0x10000; ++i) count += regs[i] != 0 && keep_reg(i);
+  raw.reserve(20 + size + fetchSize + vsSize + count * 8);
+  append_word(raw, vertex); append_word(raw, size); append_word(raw, fetchSize); append_word(raw, count);
+  if (linkedVertex) append_word(raw, vsSize);
+  raw.insert(raw.end(), mem::ptr(address), mem::ptr(address) + size);
+  if (fetchSize) raw.insert(raw.end(), mem::ptr(fetchAddress), mem::ptr(fetchAddress) + fetchSize);
+  if (linkedVertex) raw.insert(raw.end(), mem::ptr(vsAddress), mem::ptr(vsAddress) + vsSize);
+  for (uint32_t i = 0; i < 0x10000; ++i)
+    if (regs[i] && keep_reg(i)) { append_word(raw, i); append_word(raw, regs[i]); }
+  std::lock_guard lock(live.mutex);
+  if (live.seen.insert(key).second) {
+    if (raw.size() <= kLiveStatePendingCap - live.pendingBytes) {
+      live.pendingBytes += raw.size();
+      live.pending.emplace_back(recType, std::move(raw));
+      live.pendingIds.push_back(key);
+      live.totalCount.fetch_add(1, std::memory_order_relaxed);
+      live.sessionCount.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+#else
+  (void)regs; (void)vertex; (void)linkedVertex; (void)pipelineId;
+#endif
+}
+
 void record_headstart_pipeline(const std::array<uint8_t, 48>& fingerprint,
     const std::shared_ptr<PipelineRecipe>& recipe) {
   auto& recorder = recording();
@@ -155,10 +291,84 @@ void record_headstart_pipeline(const std::array<uint8_t, 48>& fingerprint,
   }
 }
 
+void flush_live_shader_states() {
+#ifdef PMCS_CNFP01
+  const std::string path = live_state_path();
+  const std::string idsPath = live_ids_path();
+  if (path.empty() || idsPath.empty()) return;
+  std::vector<std::pair<uint32_t, std::vector<uint8_t>>> batch;
+  std::vector<uint64_t> batchIds;
+  {
+    auto& live = live_recorder();
+    std::lock_guard lock(live.mutex);
+    if (live.pending.empty()) return;
+    batch.swap(live.pending);
+    batchIds.swap(live.pendingIds);
+    live.pendingBytes = 0;
+  }
+  try {
+    const auto dest = std::filesystem::u8path(path);
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(dest, ec) && std::filesystem::file_size(dest, ec) >= kLiveStateFileCap) return;
+    if (!dest.parent_path().empty()) std::filesystem::create_directories(dest.parent_path(), ec);
+    static std::mutex fileMutex;
+    std::lock_guard fileLock(fileMutex);
+    std::unique_ptr<FILE, decltype(&std::fclose)> file(open_utf8_file(path, "ab"), &std::fclose);
+    std::unique_ptr<FILE, decltype(&std::fclose)> idsFile(open_utf8_file(idsPath, "ab"), &std::fclose);
+    if (!file || !idsFile) return;
+    size_t written = 0;
+    for (size_t i = 0; i < batch.size(); ++i) {
+      const auto& [type, raw] = batch[i];
+      uLongf size = compressBound(raw.size());
+      std::vector<uint8_t> compressed(size), header;
+      if (compress2(compressed.data(), &size, raw.data(), raw.size(), 6) != Z_OK) continue;
+      append_word(header, type); append_word(header, raw.size()); append_word(header, size);
+      if (std::fwrite(header.data(), 1, header.size(), file.get()) != header.size() ||
+          std::fwrite(compressed.data(), 1, size, file.get()) != size)
+        break;
+      if (i < batchIds.size()) {
+        uint8_t idBytes[8];
+        const uint64_t id = batchIds[i];
+        for (int b = 0; b < 8; ++b) idBytes[b] = uint8_t(id >> (8 * b));
+        std::fwrite(idBytes, 1, 8, idsFile.get());
+      }
+      ++written;
+    }
+    std::fflush(file.get());
+    std::fflush(idsFile.get());
+    if (written)
+      std::fprintf(stderr, "[vulkan shaders] appended %zu shader state(s) -> %s\n", written, path.c_str());
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "[vulkan shaders] live state flush skipped: %s\n", error.what());
+  }
+#endif
+}
+
+LiveShaderStats live_shader_stats() {
+#ifdef PMCS_CNFP01
+  auto& live = live_recorder();
+  {
+    std::lock_guard lock(live.mutex);
+    load_existing_live_states_locked(live);
+  }
+  return {
+    live.totalCount.load(std::memory_order_relaxed),
+    live.sessionCount.load(std::memory_order_relaxed),
+  };
+#else
+  return {};
+#endif
+}
+
+size_t live_shader_state_count() {
+  return live_shader_stats().total;
+}
+
 // Thread-safe freeze: called at the scripted endpoint or under the renderer's
 // orderly shutdown lock. Compression and writes happen after recording stops.
 void save_headstart_recording() {
   save_pipeline_recipes();
+  flush_live_shader_states();
   auto& recorder = recording();
   if (!recorder.path || !*recorder.path || !std::strcmp(recorder.path, "0")) return;
   std::vector<std::pair<uint32_t, std::vector<uint8_t>>> records;
@@ -197,6 +407,10 @@ void save_headstart_recording() {
 }
 
 int warm_headstart_shaders() {
+  struct WarmGuard {
+    WarmGuard() { g_warming.store(true, std::memory_order_relaxed); }
+    ~WarmGuard() { g_warming.store(false, std::memory_order_relaxed); }
+  } warmGuard;
   const auto override = path_environment_utf8("WWHD_HEADSTART");
   const std::string path = override ? *override : config::game_dir + "/shadercache/headstart.bin";
   if (path == "0") {

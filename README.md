@@ -13,7 +13,7 @@
 </p>
 
 > [!NOTE]
-> **Project Status: Beta Release (`v0.2.1-beta`)** — Available as a portable Windows package and source code while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
+> **Project Status: Beta Release (`v0.2.2-beta`)** — Available as a portable Windows package and source code while broader playtesting continues (early areas, battles, and controls are working well, while bosses, Thing cards, late-game Cutouts, and minigames still need testing).
 
 A native **Windows x64 + Vulkan** static recompilation port of ***Paper Mario: Color Splash*** (Wii U), focused on **USA (`CNFE01`)** support (while maintaining **EUR `CNFP01`** address mappings), **True Native High Framerate (30–240+ FPS)**, **Full Save States**, **single-screen controller + hybrid mouse usability**, and major **CPU/Vulkan performance & stutter optimizations**.
 
@@ -124,7 +124,7 @@ If the driver crashes before you can open F1, set `pmcsVulkanCompatibility=safe`
 
 ## Portable setup for Windows x64
 
-1. Download [Recolored-v0.2.1-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.2.1-beta/Recolored-v0.2.1-beta-windows-x86_64.zip) and [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.2.1-beta/SHA256SUMS.txt). Compare the checksum with `Get-FileHash .\Recolored-v0.2.1-beta-windows-x86_64.zip` in PowerShell.
+1. Download [Recolored-v0.2.2-beta-windows-x86_64.zip](https://github.com/Flunnk/Recolored/releases/download/v0.2.2-beta/Recolored-v0.2.2-beta-windows-x86_64.zip) and [SHA256SUMS.txt](https://github.com/Flunnk/Recolored/releases/download/v0.2.2-beta/SHA256SUMS.txt). Compare the checksum with `Get-FileHash .\Recolored-v0.2.2-beta-windows-x86_64.zip` in PowerShell.
 2. Extract the entire ZIP to a writable folder. Run **Paper Mario Color Splash Recompiled.exe** and select either your own extracted game folder (with `code/main.rpx`, `content/` and `meta/`) or a Cemu `.wua` archive.
 3. Allow about 10 GiB of free space. Setup validates the USA (`CNFE01`) or EUR (`CNFP01`) dump, copies and verifies `code/`, `content/` and `meta/` under `data-pmcs/game/`, downloads LLVM-MinGW (182 MiB) and builds locally. This takes several minutes. A Vulkan-capable GPU and driver are required.
 4. Select **Play**. Once the game starts successfully, you can remove the original extracted folder. Keep **`data-pmcs/game/`**. To move the installation, take the entire Recolored folder, including `data-pmcs/` with its saves and settings. Hold Shift while opening the launcher to repair the installation.
@@ -192,7 +192,7 @@ $env:PMCS_HOST_PGO = "use"; python tools/build_pmcs.py
 
 ---
 
-## Known Limitations (`v0.2.1-beta`)
+## Known Limitations (`v0.2.2-beta`)
 
 * **Early-Game Test Coverage:** Thoroughly tested through the opening areas, Port Prisma, `TN_RedArea`, `TN_YellowArea`, `R1_Tutorial`, and early battles. Bosses, Thing cards, late-game Cutouts, and minigames still need broader playtesting across 60–240 FPS.
 * **Full Save States (`CNFE01` USA only):**
@@ -213,6 +213,7 @@ $env:PMCS_HOST_PGO = "use"; python tools/build_pmcs.py
 * [Cambios Detallados Respecto al Original — Español (`docs/es/CHANGES_FROM_UPSTREAM.es.md`)](docs/es/CHANGES_FROM_UPSTREAM.es.md)
 * [Technical Architecture — English (`docs/TECHNICAL_ARCHITECTURE.md`)](docs/TECHNICAL_ARCHITECTURE.md)
 * [Arquitectura Técnica — Español (`docs/es/TECHNICAL_ARCHITECTURE.es.md`)](docs/es/TECHNICAL_ARCHITECTURE.es.md)
+* [Release Notes `v0.2.2-beta` (`docs/RELEASE_NOTES_v0.2.2-beta.md`)](docs/RELEASE_NOTES_v0.2.2-beta.md)
 * [Release Notes `v0.2.1-beta` (`docs/RELEASE_NOTES_v0.2.1-beta.md`)](docs/RELEASE_NOTES_v0.2.1-beta.md)
 * [Release Notes `v0.2.0-beta` (`docs/RELEASE_NOTES_v0.2.0-beta.md`)](docs/RELEASE_NOTES_v0.2.0-beta.md)
 * [Release Notes `v0.1.3-beta` (`docs/RELEASE_NOTES_v0.1.3-beta.md`)](docs/RELEASE_NOTES_v0.1.3-beta.md)

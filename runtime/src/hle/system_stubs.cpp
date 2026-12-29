@@ -5,6 +5,9 @@
 #include "../crashrec.h"
 #include "../runtime.h"
 #include "../input.h"
+#ifdef PMCS_CNFP01
+#include "../pmcs_boot.h"
+#endif
 #include "../controller_reapply.h"
 #include "../editor/editor_game.h"
 #include "../mods/story_notebook.h"
@@ -120,6 +123,7 @@ HLE(vpad, VPADRead) {
     // CNFP01 polls from 0243B7B0. Its controller update has no WWHD
     // scene-pass hook to advance hold_next. Only guest reads consume input.
     constexpr bool repeat = false;
+    const bool warming = pmcs::warming();
 #else
     bool repeat = interp::repeat_input();
 #endif
@@ -172,6 +176,10 @@ HLE(vpad, VPADRead) {
     } else if (!repeat) {
         motion::right_stick(p.rx, p.ry);  // the game ignores the gyro while it is pushed (gyro diagnostics)
     }
+#ifdef PMCS_CNFP01
+    static pmcs::WarmupInput startupInput;
+    startupInput.filter(p, warming);
+#endif
     uint32_t hold = p.buttons;
     auto stick_dirs = [&](float x, float y, uint32_t up, uint32_t down, uint32_t left, uint32_t right) {
         // stick-as-button bits with hysteresis, like the real VPAD library

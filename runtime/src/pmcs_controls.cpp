@@ -60,7 +60,7 @@ void set_battle_dialogue_enabled(bool enabled) {
     hostui::set("pmcsBattleDialogue", enabled ? "1" : "0");
 }
 bool cutout_assist_enabled() {
-    return load_bool_pref(cutoutAssistPref, "pmcsCutoutAssist", false);
+    return load_bool_pref(cutoutAssistPref, "pmcsCutoutAssist", true);
 }
 void set_cutout_assist_enabled(bool enabled) {
     cutoutAssistPref.store(enabled ? 1 : 0, std::memory_order_relaxed);
@@ -190,6 +190,59 @@ std::string decode_talk_window(uint32_t win) {
 }
 }
 
+static bool layout_part_visible(uint32_t layout, const char* targetName) {
+    auto ptr_ok = [](uint32_t p, uint32_t sz) {
+        return p >= mem::kMem2Start && p <= mem::kMem2End - sz && !(p & 3u);
+    };
+    if (!ptr_ok(layout, 0x44u)) return false;
+    const uint32_t sentinel = ld32(layout + 0x40u);
+    if (!ptr_ok(sentinel, 0x18u)) return false;
+    uint32_t node = ld32(sentinel + 0x00u);
+    const size_t targetLen = std::strlen(targetName);
+    for (int iter = 0; iter < 256 && node != sentinel; ++iter) {
+        if (!ptr_ok(node, 0x18u)) return false;
+        const uint32_t keyObj = ld32(node + 0x0Cu);
+        if (ptr_ok(keyObj, 0xE4u)) {
+            const uint32_t namePtr = ld32(keyObj + 0xE0u);
+            if (namePtr >= 0x0E000000u && namePtr < mem::kMem2End - 32u) {
+                bool match = true;
+                for (size_t i = 0; i <= targetLen; ++i) {
+                    if (ld8(namePtr + uint32_t(i)) != uint8_t(targetName[i])) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) {
+                    const uint32_t part = ld32(node + 0x10u);
+                    if (!ptr_ok(part, 0x8Cu)) return false;
+                    const uint8_t b84 = ld8(part + 0x84u);
+                    if ((b84 & 0x7Cu) == 0u) return true;
+                    return ((ld32(part + 0x88u) >> 26) & 1u) != 0u;
+                }
+            }
+        }
+        if (ld8(node + 0x15u) != 0u) break;
+        const uint32_t right = ld32(node + 0x08u);
+        if (ptr_ok(right, 0x18u) && ld8(right + 0x15u) == 0u) {
+            node = right;
+            for (int d = 0; d < 64; ++d) {
+                const uint32_t left = ld32(node + 0x00u);
+                if (!ptr_ok(left, 0x18u) || ld8(left + 0x15u) != 0u) break;
+                node = left;
+            }
+        } else {
+            uint32_t parent = ld32(node + 0x04u);
+            for (int u = 0; u < 64 && ptr_ok(parent, 0x18u) && ld8(parent + 0x15u) == 0u; ++u) {
+                if (node != ld32(parent + 0x08u)) break;
+                node = parent;
+                parent = ld32(parent + 0x04u);
+            }
+            node = parent;
+        }
+    }
+    return false;
+}
+
 extern "C" void pmcs_battle_phase_tick(unsigned ctrl, int phase) {
     const uint32_t mgr = ld32(0x100B5F44u);
     if (!ctrl || !mgr || phase < 1 || phase > 4) return;
@@ -206,6 +259,9 @@ extern "C" void pmcs_battle_phase_tick(unsigned ctrl, int phase) {
     st.opponentsOpen = opponentsOpen;
     st.detailsOpen = ld8(mgr + 0x06D4u) != 0;
     st.handBusy = (phase == 1 || phase == 2) && (ld8(mgr + 0x0668u + 0x271u) != 0);
+    if ((phase == 1 || phase == 2) && st.selectedCount == 0u && (st.flags & 0x4000u) == 0u) {
+        st.slotVisible = layout_part_visible(mgr + 0x0288u, "l_BtnSlot");
+    }
     if (phase == 1 || phase == 2) {
         const uint32_t hand = mgr + 0x0668u;
         const uint32_t begin = ld32(hand + 0x04u);
@@ -468,6 +524,21 @@ void clear_card_shop_state() {
     g_card_shop_state = {};
 }
 
+std::mutex g_paperyze_mu;
+uint64_t g_paperyze_until = 0;
+pmcs::PaperyzeHudState g_paperyze_state{};
+std::atomic<uint32_t> g_paperyze_presses{0};
+
+uint64_t g_battle_spin_until = 0;
+pmcs::BattleSpinHudState g_battle_spin_state{};
+
+void clear_paperyze_state() {
+    g_paperyze_presses.store(0u, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(g_paperyze_mu);
+    g_paperyze_until = 0u;
+    g_paperyze_state = {};
+}
+
 bool pause_try_switch_tab(int curTab, uint32_t keys, bool allow) {
     if (!allow) return false;
     int dir = 0;
@@ -544,6 +615,116 @@ bool pmcs::card_shop_hud_state(CardShopHudState& out) {
     if (!frame || frame > g_card_shop_until || !g_card_shop_state.active) return false;
     out = g_card_shop_state;
     return true;
+}
+
+bool pmcs::paperyze_hud_state(PaperyzeHudState& out) {
+    const uint64_t frame = render::frame_count();
+    std::lock_guard<std::mutex> lk(g_paperyze_mu);
+    if (!frame || frame > g_paperyze_until || !g_paperyze_state.active) return false;
+    out = g_paperyze_state;
+    return true;
+}
+
+void pmcs::battle_spin_tick(unsigned slot) {
+    if (!mem2_ok(slot, 0x1040u)) return;
+    const bool running = (ld32(slot + 0x0254u) == 2u);
+    const uint32_t state = ld32(slot + 0x1008u);
+    const uint32_t step = ld32(slot + 0x1018u);
+    const uint32_t btnDisabled = ld32(slot + 0x0350u);
+    const bool waitingSlow = (ld8(slot + 0x101Cu) != 0u);
+    const bool frontReady = (step == 0u) && ((btnDisabled & 0x0001u) == 0u);
+    const bool slowReady = (step == 1u) && !waitingSlow && ((btnDisabled & 0x0002u) == 0u);
+
+    BattleSpinHudState st{};
+    st.active = running;
+    st.canPressR = running && (state == 10u) && (frontReady || slowReady);
+    const uint64_t until = st.canPressR ? (render::frame_count() + pmcs::frames_from_30hz(3)) : 0u;
+    std::lock_guard<std::mutex> lk(g_battle_mu);
+    g_battle_spin_state = st;
+    g_battle_spin_until = until;
+}
+
+bool pmcs::battle_spin_hud_state(BattleSpinHudState& out) {
+    const uint64_t frame = render::frame_count();
+    std::lock_guard<std::mutex> lk(g_battle_mu);
+    if (!frame || frame > g_battle_spin_until || !g_battle_spin_state.active || !g_battle_spin_state.canPressR) return false;
+    out = g_battle_spin_state;
+    return true;
+}
+
+extern "C" void pmcs_paperyze_write_anim_names(unsigned dst, int mode) {
+    static constexpr const char kPart[] = "l_BtnPnlName";
+    const char* anim = (mode == 1) ? "TabToDecide" : "HeadToDecide";
+    for (uint32_t i = 0; i < sizeof(kPart); ++i) st8(dst + i, uint8_t(kPart[i]));
+    uint32_t j = 0;
+    do {
+        st8(dst + 0x10u + j, uint8_t(anim[j]));
+    } while (anim[j++] != '\0');
+}
+
+extern "C" int pmcs_paperyze_tick(unsigned panel) {
+    if (!mem2_ok(panel, 0x440u)) {
+        clear_paperyze_state();
+        return 0;
+    }
+    const uint32_t state = ld32(panel);
+    if (state != 2u) {
+        clear_paperyze_state();
+        return 0;
+    }
+    const uint64_t frame = render::frame_count();
+    if (!frame) return 0;
+    const bool detailsOpen = (ld8(panel + 0x430u) != 0u);
+    const uint32_t dis = ld32(panel + 0x3B0u);
+    const bool canCancel = !detailsOpen && ((dis & 0x02u) == 0u);
+    const bool canDetails = (dis & 0x04u) == 0u;
+
+    int toggleAnim = 0;
+    const uint32_t keys = g_paperyze_presses.exchange(0u, std::memory_order_relaxed);
+    if ((keys & input::kX) && canDetails) {
+        st32(panel + 0x3ACu, ld32(panel + 0x3ACu) | 0x04u);
+        st32(panel + 0x3B4u, ld32(panel + 0x3B4u) ^ 0x04u);
+        toggleAnim = detailsOpen ? 2 : 1;
+    }
+
+    pmcs::PaperyzeHudState st{};
+    st.active = true;
+    st.detailsOpen = detailsOpen;
+    st.canCancel = canCancel;
+    st.canDetails = canDetails;
+
+    if (!detailsOpen) {
+        const uint32_t hand = panel + 0x18u;
+        const uint32_t accepted = ld32(hand + 0x138u);
+        const bool handLocked = (ld8(hand + 0x273u) != 0u);
+        if (!handLocked && accepted == 0xFFFFFFFFu) {
+            const uint32_t begin = ld32(hand + 0x04u);
+            const uint32_t end = ld32(hand + 0x08u);
+            const uint32_t count = (begin && end > begin) ? (end - begin) / 4u : 0u;
+            const int32_t focusIdx = static_cast<int32_t>(ld32(hand + 0x5Cu));
+            if (mem2_ok(begin, 4u) && focusIdx >= 0 && static_cast<uint32_t>(focusIdx) < count) {
+                const uint32_t focusCard = ld32(begin + static_cast<uint32_t>(focusIdx) * 4u);
+                const uint32_t layout = mem2_ok(focusCard, 0xF0u) ? ld32(focusCard + 0xECu) : 0u;
+                const uint32_t xform = mem2_ok(layout, 0x84u) ? ld32(layout + 0x80u) : 0u;
+                if (mem2_ok(xform, 0x28u)) {
+                    const float lx = ldf32(xform + 0x20u);
+                    const float ly = ldf32(xform + 0x24u);
+                    if (std::isfinite(lx) && std::isfinite(ly) &&
+                        std::fabs(lx) <= 640.0f && std::fabs(ly) <= 360.0f) {
+                        st.hasFocusCard = true;
+                        st.focusCardX = 640.0f + lx;
+                        st.focusCardY = 360.0f - ly;
+                    }
+                }
+            }
+        }
+    }
+
+    const uint64_t until = frame + pmcs::frames_from_30hz(3);
+    std::lock_guard<std::mutex> lk(g_paperyze_mu);
+    g_paperyze_state = st;
+    g_paperyze_until = until;
+    return toggleAnim;
 }
 
 extern "C" void pmcs_card_shop_tick(unsigned shop) {
@@ -970,10 +1151,13 @@ void pmcs::state::reset_controls() {
     g_items_slot=0; g_items_last_subtab=0xFFu;
     clear_pause_state();
     clear_card_shop_state();
+    clear_paperyze_state();
     std::lock_guard<std::mutex> lk(g_battle_mu);
     g_battle_until=0;
     g_battle_state={};
     g_battle_talk={};
+    g_battle_spin_until=0;
+    g_battle_spin_state={};
     g_battle_epoch.fetch_add(1u, std::memory_order_relaxed);
 }
 
@@ -1112,6 +1296,20 @@ extern "C" void __wrap_imp_vpad_VPADRead(Cpu* c) {
         clear_pause_state();
         LOG("[Plus] Menue geschlossen");
         last=0;
+    }
+
+    // Paperyze Thing-card select: map X to open/close card details drawer.
+    pmcs::PaperyzeHudState pz{};
+    if (pmcs::paperyze_hud_state(pz)) {
+        prevConfirm = false;
+        if (ld16(status + 0x56)) {
+            g_paperyze_presses.store(0u, std::memory_order_relaxed);
+            return;
+        }
+        const uint32_t pressed = ld32(status + 4u);
+        g_paperyze_presses.fetch_or(pressed & input::kX, std::memory_order_relaxed);
+        for (uint32_t off : {0u, 4u, 8u}) st32(status + off, ld32(status + off) & ~input::kX);
+        return;
     }
 
     // Card Shop Buy & Sell controller mapping (mouse takes priority when active).

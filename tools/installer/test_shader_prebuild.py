@@ -804,3 +804,57 @@ class ModStageTemplateTests(unittest.TestCase):
         result, _ = self.prepare()
         self.assertEqual(self.assembled, [[1]])
         self.assertNotIn('mod_templates', json.loads((self.cache / 'active.json').read_text())['identity'])
+
+
+class BfshaInventoryTests(unittest.TestCase):
+    def test_bfsha_and_bfsha_lz_tracked_while_bfres_lz_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / 'pmcs-game'
+            (game / 'shaders').mkdir(parents=True)
+            bfsha = game / 'shaders/raw.bfsha'
+            bfsha_lz = game / 'shaders/basic.bfsha.lz'
+            ptcl_lz = game / 'fx.ptcl.lz'
+            gsh = game / 'extra.gsh'
+            bfres_lz = game / 'model.bfres.lz'
+            bfsha.write_bytes(b'raw-bfsha-v1')
+            bfsha_lz.write_bytes(b'lz-bfsha-v1')
+            ptcl_lz.write_bytes(b'ptcl-v1')
+            gsh.write_bytes(b'gsh-v1')
+            bfres_lz.write_bytes(b'unrelated-model-v1')
+            pkg = root / 'pkg'
+            (pkg / 'tools').mkdir(parents=True)
+            (pkg / 'tools/shaderprep.py').write_text('translator')
+            tpl = root / 'template.bin'
+            tpl.write_text('template')
+            cache = root / 'cache'
+
+            def runner(command, env, cancel, progress):
+                if command[1] == str(pkg / 'tools/shaderprep.py'):
+                    Path(command[3]).write_text('headstart')
+
+            expected = ['extra.gsh', 'fx.ptcl.lz', 'shaders/basic.bfsha.lz', 'shaders/raw.bfsha']
+            ident = prebuild.identity(game, tpl, pkg, 'vulkan')
+            self.assertEqual(sorted(p.replace('\\', '/') for p in ident['game']), expected)
+            launch = prebuild.launch_identity(game, tpl, pkg, None)
+            self.assertEqual(sorted(launch['game']), expected)
+
+            res1 = prebuild.prepare(game, tpl, '/synthetic/exe', cache, pkg, runner=runner)
+            self.assertEqual(res1['status'], 'ready')
+            self.assertFalse(res1.get('reused'))
+
+            # Unrelated .bfres.lz change must NOT invalidate
+            bfres_lz.write_bytes(b'unrelated-model-v2-changed')
+            res2 = prebuild.prepare(game, tpl, '/synthetic/exe', cache, pkg, runner=runner)
+            self.assertTrue(res2.get('reused'))
+
+            # .ptcl.lz change MUST invalidate
+            ptcl_lz.write_bytes(b'ptcl-v2-changed')
+            res3 = prebuild.prepare(game, tpl, '/synthetic/exe', cache, pkg, runner=runner)
+            self.assertFalse(res3.get('reused'))
+
+            # .bfsha.lz change MUST invalidate
+            bfsha_lz.write_bytes(b'lz-bfsha-v2-changed')
+            res4 = prebuild.prepare(game, tpl, '/synthetic/exe', cache, pkg, runner=runner)
+            self.assertFalse(res4.get('reused'))
+

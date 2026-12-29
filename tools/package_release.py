@@ -10,18 +10,19 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "v0.2.1-beta"
+VERSION = "v0.2.2-beta"
 LAUNCHER = "Paper Mario Color Splash Recompiled.exe"
 REGIONS = ("CNFE01", "CNFP01")
 SUPPORT = "sdk/host/shared/sdk_support.a"
 OUTPUT = ROOT / "build/release"
 FILES = (
     "LICENSE", "recomplauncher.json", "runtime/assets/sci/language.txt", "tools/build_pmcs.py", "tools/rpx.py",
+    "tools/shaderprep.py", "tools/shaderprep_format.py", "tools/release/guard.py",
     "sdk/runtime/libusb-1.0.dll",
     "sdk/include/ppc.h", "sdk/include/guest_addr.h", "sdk/include/recomp_table.h",
     "tools/installer/gui/setup_gui.cpp",
     *("tools/installer/" + name for name in (
-        "setup.py", "pmcs_setup.py", "wua.py", "toolchains.json", "build_cache.py", "code_mods.py",
+        "setup.py", "pmcs_setup.py", "shader_prebuild.py", "wua.py", "toolchains.json", "build_cache.py", "code_mods.py",
         "decomp_setup.py", "decomp_platform.py")),
     *("tools/recomp/" + name for name in (
         "analyze.py", "builds.py", "crlive.py", "leaflocal.py", "ppc2c.py",
@@ -64,6 +65,19 @@ def package():
     for name in subprocess.check_output(
             ["git", "ls-files", "third-party-licenses/*.txt"], cwd=ROOT, text=True).splitlines():
         files[name] = ROOT / name
+    shader_template_rel = "tools/shadercache/template.bin"
+    shader_template = ROOT / shader_template_rel
+    if shader_template.is_file():
+        sys.path.insert(0, str(ROOT / "tools/release"))
+        try:
+            import guard
+        finally:
+            sys.path.pop(0)
+        problems = []
+        guard.check_entry(shader_template_rel, shader_template.read_bytes(), problems)
+        if problems:
+            raise ValueError("Refusing to bundle invalid shader template: " + "; ".join(problems))
+        files[shader_template_rel] = shader_template
     pins = json.loads((ROOT / "tools/release/python-windows-files.json").read_text())
     for name, digest in pins["files"].items():
         src = ROOT / "tools/python" / name

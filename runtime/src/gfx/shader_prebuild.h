@@ -169,9 +169,15 @@ inline bool identity_matches(const mods::json::Value& active, const fs::path& ga
     size_t count = 0;
     for (const auto& entry : fs::recursive_directory_iterator(game)) {
         if (!entry.is_regular_file()) continue;
+        const auto fn_u8 = entry.path().filename().u8string();
+        std::string fname(fn_u8.begin(), fn_u8.end());
+        std::transform(fname.begin(), fname.end(), fname.begin(), [](unsigned char c) { return char(std::tolower(c)); });
         std::string ext = entry.path().extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-        if (ext != ".rpx" && ext != ".sharcfb" && ext != ".szs" && ext != ".pack" && ext != ".sarc") continue;
+        const bool is_bfsha_lz = fname.size() >= 9 && fname.compare(fname.size() - 9, 9, ".bfsha.lz") == 0;
+        const bool is_ptcl_lz = fname.size() >= 8 && fname.compare(fname.size() - 8, 8, ".ptcl.lz") == 0;
+        if (ext != ".rpx" && ext != ".sharcfb" && ext != ".szs" && ext != ".pack" && ext != ".sarc" &&
+            ext != ".bfsha" && ext != ".gsh" && !is_bfsha_lz && !is_ptcl_lz) continue;
         ++count;
         const auto bytes = entry.path().lexically_relative(game).generic_u8string();
         const std::string key(bytes.begin(), bytes.end());
@@ -440,6 +446,7 @@ inline bool activate_pending(const fs::path& game, const std::string& renderer) 
     bind_live_caches();
     if (std::getenv("WWHD_HEADSTART") || skipped(game, renderer)) return false;
     try {
+        if (!fs::is_regular_file(root() / "active.json")) return false;
         const auto active = read(root() / "active.json");
         if (active.get("status").string() != "warm_pending" || !identity_matches(active, game, renderer)) return false;
         const auto dir = generation(active);
@@ -535,6 +542,7 @@ inline bool activate(const fs::path& game, const std::string& renderer) {
     bind_live_caches();
     if (std::getenv("WWHD_HEADSTART") || skipped(game, renderer)) return false;
     try {
+        if (!fs::is_regular_file(root() / "active.json")) return false;
         const auto active = read(root() / "active.json");
         // Launch never assembles or warms shaders. Updates/rebuilds belong to
         // setup's visible, cancellable preparation step.

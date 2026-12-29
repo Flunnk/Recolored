@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -33,6 +34,16 @@ class PortableTests(unittest.TestCase):
                              {LAUNCHER, "tools/python/python.exe", "tools/python/pythonw.exe"})
             for name in names:
                 self.assertFalse(name.startswith(("data/", "data-pmcs/", "build/", "sdk/pmcs/")), name)
+                if name == "tools/shadercache/template.bin":
+                    sys.path.insert(0, str(ROOT / "tools/release"))
+                    try:
+                        import guard
+                    finally:
+                        sys.path.pop(0)
+                    problems = []
+                    guard.check_entry(name, z.read(name), problems)
+                    self.assertEqual(problems, [], problems)
+                    continue
                 self.assertNotRegex(name.lower(), r"(\.(rpx|wux|wud|wua|key|bin|recipes|c)$|/(code_\d+|table|imports)\.o)")
             sdk = json.loads(z.read("sdk/manifest.json"))
             self.assertEqual(sdk["version"], VERSION)

@@ -12,6 +12,7 @@ inline std::atomic<bool> unusedCards{false};
 inline std::atomic<bool> cardUpgrades{false};
 inline std::atomic<bool> instantText{false};
 inline std::atomic<bool> introSkip{false};
+inline std::atomic<bool> titleSkip{true};
 inline std::atomic<bool> cheatNoKamek{false};
 inline std::atomic<bool> cheatFreeSpin{false};
 inline std::atomic<int> cheatHammerScraps{1};  // 1, 2, 5, 10

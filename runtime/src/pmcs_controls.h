@@ -18,6 +18,7 @@ struct BattleHudState {
     bool opponentsOpen = false;   // mgr + 0x1F44 || mgr + 0x1F45
     bool detailsOpen = false;     // mgr + 0x06D4
     bool handBusy = false;        // mgr + 0x0668 + 0x271 (hand animating in Select)
+    bool slotVisible = false;     // f_0263192C(mgr + 0x288, "l_BtnSlot") != 0
     bool focusCardValid = false;
     float focusCardX = 0.0f;
     float focusCardY = 0.0f;
@@ -81,6 +82,21 @@ struct CutoutHudState {
     float stickY = 0.0f;
 };
 
+struct PaperyzeHudState {
+    bool active = false;
+    bool detailsOpen = false;
+    bool canCancel = false;
+    bool canDetails = false;
+    bool hasFocusCard = false;
+    float focusCardX = 0.0f;
+    float focusCardY = 0.0f;
+};
+
+struct BattleSpinHudState {
+    bool active = false;
+    bool canPressR = false;  // l_BtnSlotFront ("Frente") or l_BtnSlotSlow ("Lento") active
+};
+
 bool help_visible();
 bool shop_input(unsigned status);
 bool shop_focus(float& x,float& y,float& width,float& height);
@@ -90,6 +106,9 @@ bool battle_hud_state(BattleHudState& out);
 bool battle_dialogue(std::string& out);
 bool pause_hud_state(PauseHudState& out);
 bool card_shop_hud_state(CardShopHudState& out);
+bool paperyze_hud_state(PaperyzeHudState& out);
+void battle_spin_tick(unsigned slot);
+bool battle_spin_hud_state(BattleSpinHudState& out);
 bool cutout_hud_state(CutoutHudState& out);
 void on_battle_start();
 uint32_t battle_epoch();

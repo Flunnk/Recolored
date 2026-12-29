@@ -450,7 +450,7 @@ static bool shift_held() {
 // ---------------------------------------------------------------------------------------------
 // state
 
-enum class Screen { Starting, NeedCLT, Menu, Welcome, Source, Keys, Installing, Error, Save, Done, Fatal };
+enum class Screen { Starting, NeedCLT, Menu, Welcome, Source, Keys, Installing, Error, Save, Options, Done, Fatal };
 
 static const char* screen_name(Screen s) {
     switch (s) {
@@ -463,6 +463,7 @@ static const char* screen_name(Screen s) {
     case Screen::Installing: return "installing";
     case Screen::Error: return "error";
     case Screen::Save: return "save";
+    case Screen::Options: return "options";
     case Screen::Done: return "done";
     case Screen::Fatal: return "fatal";
     }
@@ -523,9 +524,17 @@ struct App {
     std::string error_msg, error_back;  // error_back: screen name for Retry
     std::string result_app;
 
-    // portable release
+    // portable / AppData storage
     bool portable = false, legacy = false;
+    bool storage_locked = false, other_has_install = false;
+    std::string portable_dir_path, appdata_dir_path, storage_msg;
+    bool storage_popup = false, storage_confirm_replace = false;
+    bool storage_want_portable = false, storage_migrate = true;
     std::string package, game_dir;
+    // initial settings (Screen::Options)
+    int opt_fullscreen = 0, opt_res = 0, opt_aspect = 0, opt_fps = 3, opt_shaders = 0, opt_prompts = 0;
+    bool opt_hd_ui = true;
+    Screen options_return = Screen::Done;
     double free_bytes = 0, source_bytes = 0, toolchain_bytes = 0;
     bool opt_remove_toolchain = false, opt_shortcut = false;
     bool code_mods = false;
@@ -932,6 +941,70 @@ static int step_index(const std::string& id) {
     return -1;
 }
 
+static const char* kOptResVals[] = {"1", "1.5", "2", "3"};
+static const char* kOptFpsVals[] = {"0", "30", "40", "60", "90", "120", "180", "240", "-1"};
+static const char* kOptPromptVals[] = {"auto", "playstation", "xbox", "nintendo", "gamecube", "keyboard", "original"};
+
+static void load_options_from_json(const J* s) {
+    if (!s || s->t != J::Obj) return;
+    A.opt_fullscreen = s->str("tvFullScreen", "0") == "1" ? 1 : 0;
+    const std::string res = s->str("resScale", "1");
+    A.opt_res = 0;
+    for (int i = 0; i < 4; i++)
+        if (res == kOptResVals[i]) { A.opt_res = i; break; }
+    const std::string asp = s->str("aspectMode", "0");
+    A.opt_aspect = asp == "1" ? 1 : asp == "2" ? 2 : asp == "3" ? 3 : 0;
+    A.opt_hd_ui = s->str("pmcsHdUi", "1") != "0";
+    const std::string fps = s->str("pmcsNativeFps", "60");
+    A.opt_fps = 3;
+    for (int i = 0; i < 9; i++)
+        if (fps == kOptFpsVals[i]) { A.opt_fps = i; break; }
+    A.opt_shaders = s->str("backgroundShaders", "fast") == "all" ? 1 : 0;
+    const std::string pr = s->str("button_prompts", "auto");
+    A.opt_prompts = 0;
+    for (int i = 0; i < 7; i++)
+        if (pr == kOptPromptVals[i]) { A.opt_prompts = i; break; }
+}
+
+static std::string options_payload_json() {
+    std::string asp = std::to_string(std::clamp(A.opt_aspect, 0, 3));
+    std::string f = "\"settings\":{";
+    f += "\"tvFullScreen\":" + jstr(A.opt_fullscreen ? "1" : "0");
+    f += ",\"resScale\":" + jstr(kOptResVals[std::clamp(A.opt_res, 0, 3)]);
+    f += ",\"aspectMode\":" + jstr(asp);
+    f += ",\"pmcsHdUi\":" + jstr(A.opt_hd_ui ? "1" : "0");
+    f += ",\"pmcsFrameMode\":\"0\"";
+    f += ",\"pmcsNativeFps\":" + jstr(kOptFpsVals[std::clamp(A.opt_fps, 0, 8)]);
+    f += ",\"backgroundShaders\":" + jstr(A.opt_shaders == 1 ? "all" : "fast");
+    f += ",\"button_prompts\":" + jstr(kOptPromptVals[std::clamp(A.opt_prompts, 0, 6)]);
+    f += "}";
+    return f;
+}
+
+static void apply_state_from_json(const J& ev) {
+    A.data_dir = ev.str("data_dir", A.data_dir);
+    A.portable = ev.boolean("portable");
+    A.storage_locked = ev.boolean("storage_locked");
+    A.portable_dir_path = ev.str("portable_dir", A.portable_dir_path);
+    A.appdata_dir_path = ev.str("appdata_dir", A.appdata_dir_path);
+    A.other_has_install = ev.boolean("other_has_install");
+    A.game_files = ev.boolean("game_files");
+    A.game_dir = ev.str("game_dir");
+    const J* inst = ev.get("installed");
+    A.installed = inst && inst->t == J::Obj;
+    A.external_game = ev.boolean("external_game");
+    A.cached_compiler = ev.boolean("cached_compiler");
+    A.installed_version = A.installed ? inst->str("version") : "";
+    if (A.installed) {
+        A.result_app = inst->str("app");
+        g_exe = inst->str("exe"), g_game_dir = inst->str("game_dir"), g_data_dir = A.data_dir;
+    } else {
+        A.result_app.clear();
+        g_exe.clear(), g_game_dir.clear(), g_data_dir = A.data_dir;
+    }
+    load_options_from_json(ev.get("settings"));
+}
+
 
 static void handle_reply(const J& ev) {
     std::string cmd = ev.str("cmd");
@@ -978,13 +1051,44 @@ static void handle_reply(const J& ev) {
             A.game_dir = ev.str("game_dir", A.game_dir);
             g_exe = ev.str("exe"), g_game_dir = A.game_dir, g_data_dir = ev.str("data_dir", A.data_dir);
             A.installed = true;
+            A.installed_version = ev.str("version", A.version);
+            A.external_game = false;
+            load_options_from_json(ev.get("settings"));
+            A.storage_msg.clear();
             addlog("Setup finished.");
-            go(Screen::Done);
+            if (A.install_source == "portable") {
+                go(Screen::Done);
+            } else {
+                A.options_return = Screen::Done;
+                go(Screen::Options);
+            }
         } else {
             if (A.current >= 0 && A.current < (int)A.steps.size()) A.steps[A.current].state = 3;
             A.error_msg = ev.str("message");
             A.error_back = (A.install_source == "installed" || A.install_source == "portable") ? "menu" : "source";
             go(Screen::Error);
+        }
+    } else if (cmd == "save_settings") {
+        if (ok) {
+            load_options_from_json(ev.get("settings"));
+            A.storage_msg.clear();
+            if (A.options_return == Screen::Menu) show_toast("Settings saved.");
+            go(A.options_return);
+        } else {
+            A.storage_msg = ev.str("message");
+        }
+    } else if (cmd == "set_storage") {
+        if (ok) {
+            apply_state_from_json(ev);
+            A.storage_msg = ev.str("warning");
+            A.storage_popup = false;
+            A.storage_confirm_replace = false;
+            show_toast(A.portable ? "Switched to Portable mode." : "Switched to AppData (User folder).");
+            go(A.installed ? Screen::Menu : Screen::Welcome);
+        } else if (ev.str("problem") == "exists") {
+            A.storage_confirm_replace = true;
+        } else {
+            A.storage_msg = ev.str("message");
         }
     } else if (cmd == "remove_toolchain") {
         if (ok) A.cached_compiler = false;
@@ -1023,20 +1127,11 @@ static void handle_event(const J& ev) {
         A.desktop_entry_text = ev.str("desktop_entry_text");
         A.game_files = ev.boolean("game_files");
         A.save_exists = ev.boolean("save_exists");
-        A.portable = ev.boolean("portable");
         A.legacy = ev.boolean("legacy");
         A.package = ev.str("package");
-        A.game_dir = ev.str("game_dir");
         A.free_bytes = ev.num("free_bytes");
-        const J* inst = ev.get("installed");
-        A.installed = inst && inst->t == J::Obj;
-        A.external_game = ev.boolean("external_game");
-        A.cached_compiler = ev.boolean("cached_compiler");
-        A.installed_version = A.installed ? inst->str("version") : "";
-        if (A.installed) {
-            A.result_app = inst->str("app");
-            g_exe = inst->str("exe"), g_game_dir = inst->str("game_dir"), g_data_dir = A.data_dir;
-        }
+        apply_state_from_json(ev);
+        A.storage_msg.clear();
         A.releases.clear();
         if (const J* rs = ev.get("earlier_releases"))
             for (auto& r : rs->a)
@@ -1094,8 +1189,8 @@ static void run_queue() {
     if (A.after.empty()) return;
     std::string a = A.after;
     A.after.clear();
-    if (a == "play" && (!A.portable || g_exe.empty())) {
-        request("launch", "");  // setup.py starts the game (non-portable installs)
+    if (a == "play" && g_exe.empty()) {
+        request("launch", "");  // setup.py starts the game (fallback when exe is unset)
         A.after = "quit";
     } else if (a == "play") A.exec_game = true, A.exit_code = 0;
     else if (a == "quit") A.exit_code = 0;
@@ -1244,9 +1339,37 @@ static std::string home_folder() { return A.portable && !A.package.empty() ? A.p
 // (no copy-on-write clones on this drive) is said plainly and confirmed before it starts.
 static void screen_welcome() {
     page_header("Welcome", "Paper Mario Color Splash Recompiled, native PC port " + A.version);
-    ImGui::TextWrapped("Choose your extracted Paper Mario: Color Splash folder (Loadiine) or a Cemu .wua archive. Setup places the game into data-pmcs/game and leaves the original untouched.");
-    muted("Allow about 10 GiB of free space. Setup downloads LLVM-MinGW (182 MiB), builds the game locally and removes the downloaded compiler. Saves and settings stay in " + A.data_dir + ".");
-    int b = footer({"Quit", "Continue"}, 1);
+    ImGui::TextWrapped("Choose your extracted Paper Mario: Color Splash folder (Loadiine) or a Cemu .wua archive. Setup places the game into %s\\game and leaves the original untouched.", A.data_dir.c_str());
+    muted("Allow about 10 GiB of free space. Setup downloads LLVM-MinGW (182 MiB), builds the game locally and removes the downloaded compiler.");
+    ImGui::Spacing();
+    if (!A.storage_locked) {
+        ImGui::BeginChild("storage_welcome", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+        heading("Storage location", 20);
+        int mode = A.portable ? 0 : 1;
+        if (radio("Portable (inside this folder)", &mode, 0) && !A.portable && !busy()) {
+            request("set_storage", "\"portable\":true,\"migrate\":false");
+        }
+        if (!A.portable_dir_path.empty()) {
+            ImGui::Indent();
+            muted(A.portable_dir_path);
+            ImGui::Unindent();
+        }
+        if (radio("User folder (AppData)", &mode, 1) && A.portable && !busy()) {
+            request("set_storage", "\"portable\":false,\"migrate\":false");
+        }
+        if (!A.appdata_dir_path.empty()) {
+            ImGui::Indent();
+            muted(A.appdata_dir_path);
+            ImGui::Unindent();
+        }
+        if (A.other_has_install)
+            muted("Tip: an existing installation was detected in the other storage location.");
+        if (!A.storage_msg.empty()) colored(BAD, A.storage_msg);
+        ImGui::EndChild();
+    } else {
+        muted("Storage folder (managed by launcher): " + A.data_dir);
+    }
+    int b = footer({"Quit", "Continue"}, 1, busy() ? 2 : 0);
     if (b == 0) A.exit_code = 0;
     if (b == 1) go(Screen::Source);
 }
@@ -1263,16 +1386,28 @@ static void screen_menu() {
         muted("Removing the downloaded compiler...");
         return;
     }
+    if (A.pending_cmd == "set_storage") {
+        mark(1);
+        ImGui::TextUnformatted("Switching storage location...");
+        muted("Please wait while files are moved or updated.");
+        return;
+    }
     float w = 520;
+    ImGui::BeginChild("menu_body", ImVec2(0, std::max(80.0f, space_above_footer())), false);
     if (update) {
         if (button("Update to this release", ImVec2(w, 0), true)) start_install("installed");
         muted("Rebuilds the game with this release. Your game files and saves are kept; no keys needed.");
     }
     if (A.external_game && !update) {
         if (button("Make portable", ImVec2(w, 0), true)) start_install("portable");
-        muted("Copy your game to data-pmcs/game without recompiling. Until then, keep the original folder.");
+        muted("Copy your game to " + A.data_dir + "\\game without recompiling. Until then, keep the original folder.");
     }
     if (button("Play", ImVec2(w, 0), !update && !A.external_game)) A.after = "play";
+    if (button("Initial settings...", ImVec2(w, 0))) {
+        A.storage_msg.clear();
+        A.options_return = Screen::Menu;
+        go(Screen::Options);
+    }
     if (button("Repair", ImVec2(w, 0))) start_install("installed");
     muted("Repair keeps saves and downloads LLVM-MinGW again if needed.");
     if (A.cached_compiler && button("Remove downloaded compiler", ImVec2(w, 0), false, !busy()))
@@ -1280,6 +1415,66 @@ static void screen_menu() {
     if (!A.cleanup_message.empty()) muted(A.cleanup_message);
     if (button("Choose another game folder or .wua archive", ImVec2(w, 0))) go(Screen::Source);
     if (button("Open the folder", ImVec2(w, 0))) open_folder(home_folder());
+    if (!A.storage_locked) {
+        ImGui::Spacing();
+        muted(std::string("Storage: ") + (A.portable ? "Portable" : "User folder (AppData)") + " — " + A.data_dir);
+        const char* switch_label = A.portable ? "Move / switch to User folder (AppData)..."
+                                              : "Move / switch to Portable folder...";
+        if (button(switch_label, ImVec2(w, 0), false, !busy())) {
+            A.storage_want_portable = !A.portable;
+            A.storage_migrate = true;
+            A.storage_msg.clear();
+            A.storage_popup = true;
+        }
+    }
+    if (!A.storage_msg.empty()) muted(A.storage_msg);
+    ImGui::EndChild();
+
+    if (A.storage_popup) {
+        ImGui::OpenPopup("Switch storage location");
+        A.storage_popup = false;
+    }
+    if (ImGui::BeginPopupModal("Switch storage location", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const std::string& dst = A.storage_want_portable ? A.portable_dir_path : A.appdata_dir_path;
+        ImGui::TextUnformatted("From:");
+        muted(A.data_dir);
+        ImGui::TextUnformatted("To:");
+        muted(dst);
+        ImGui::Spacing();
+        checkbox("Move existing game files, saves and settings", &A.storage_migrate);
+        if (A.other_has_install)
+            muted("Note: the destination folder already contains an installation.");
+        if (!A.storage_msg.empty()) colored(BAD, A.storage_msg);
+        ImGui::Spacing();
+        if (button("Cancel", ImVec2(160, 0))) ImGui::CloseCurrentPopup();
+        ImGui::SameLine();
+        if (button("Switch", ImVec2(160, 0), true, !busy())) {
+            std::string f = std::string("\"portable\":") + (A.storage_want_portable ? "true" : "false");
+            f += std::string(",\"migrate\":") + (A.storage_migrate ? "true" : "false");
+            f += ",\"replace\":false";
+            request("set_storage", f);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    if (A.storage_confirm_replace) {
+        ImGui::OpenPopup("Replace destination?");
+        A.storage_confirm_replace = false;
+    }
+    if (ImGui::BeginPopupModal("Replace destination?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("The destination folder already has an installation.");
+        ImGui::TextUnformatted("Move it to a backup folder and replace it?");
+        ImGui::Spacing();
+        if (button("Cancel", ImVec2(160, 0))) ImGui::CloseCurrentPopup();
+        ImGui::SameLine();
+        if (button("Back up & Replace", ImVec2(200, 0), true, !busy())) {
+            std::string f = std::string("\"portable\":") + (A.storage_want_portable ? "true" : "false");
+            f += ",\"migrate\":true,\"replace\":true";
+            request("set_storage", f);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
     if (footer({"Quit"}) == 0) A.exit_code = 0;
 }
 
@@ -1523,6 +1718,59 @@ static void screen_save() {
     }
 }
 
+static void screen_options() {
+    page_header("Initial settings", "Choose how Paper Mario: Color Splash starts. You can change any of these later in-game (Esc or F1).");
+    ImGui::BeginChild("options_body", ImVec2(0, std::max(100.0f, space_above_footer())), false);
+
+    ImGui::BeginChild("opt_display", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    heading("Display", 20);
+    ImGui::SetNextItemWidth(320);
+    ImGui::Combo("Window", &A.opt_fullscreen, "Windowed\0Fullscreen\0");
+    ImGui::SetNextItemWidth(320);
+    ImGui::Combo("Resolution", &A.opt_res, "720p (1x)\0" "1080p (1.5x)\0" "1440p (2x)\0" "4K (3x)\0");
+    ImGui::SetNextItemWidth(320);
+    ImGui::Combo("Aspect ratio", &A.opt_aspect, "16:9 (Original)\0Expand (Match window)\0Expand (16:10)\0Expand (21:9)\0");
+    checkbox("HD Interface (2x sharper UI and text)", &A.opt_hd_ui);
+    ImGui::EndChild();
+    ImGui::Spacing();
+
+    ImGui::BeginChild("opt_perf", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    heading("Performance", 20);
+    ImGui::SetNextItemWidth(320);
+    ImGui::Combo("Target frame rate", &A.opt_fps,
+                 "Auto (Monitor)\0" "30 FPS\0" "40 FPS\0" "60 FPS\0" "90 FPS\0" "120 FPS\0" "180 FPS\0" "240 FPS\0Unlocked\0");
+    ImGui::SetNextItemWidth(320);
+    ImGui::Combo("Shader compile", &A.opt_shaders,
+                 "Fast (Recommended - no stutter)\0All known (Exact - waits on new shaders)\0");
+    muted("Fast compiles unseen shaders asynchronously to avoid hitches on new areas.");
+    ImGui::EndChild();
+    ImGui::Spacing();
+
+    ImGui::BeginChild("opt_ctrl", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    heading("Controller prompts", 20);
+    ImGui::SetNextItemWidth(320);
+    ImGui::Combo("Button icon style", &A.opt_prompts,
+                 "Automatic\0PlayStation\0Xbox\0Nintendo\0GameCube\0Keyboard / mouse\0Original (Wii U)\0");
+    muted("Applies to Battle, Pause, Card Shop, and Cutout overlay prompts. Automatic detects your connected controller.");
+    ImGui::EndChild();
+
+    if (!A.storage_msg.empty()) {
+        ImGui::Spacing();
+        colored(BAD, A.storage_msg);
+    }
+    ImGui::EndChild();
+
+    const bool from_menu = A.options_return == Screen::Menu;
+    int b = from_menu ? footer({"Back", "Save"}, 1, busy() ? 3 : 0)
+                      : footer({"Skip", "Save & Continue"}, 1, busy() ? 3 : 0);
+    if (b == 0) {
+        A.storage_msg.clear();
+        go(A.options_return);
+    } else if (b == 1) {
+        request("save_settings", options_payload_json());
+    }
+}
+
 static void screen_done() {
     page_header("Ready to play");
     mark(2);
@@ -1531,23 +1779,10 @@ static void screen_done() {
     if (!A.cleanup_message.empty()) muted(A.cleanup_message);
     if (A.portable) {
         muted("Keep data-pmcs/game with the launcher. You can now move the entire Recolored folder. The original dump is no longer needed.");
-        muted("To play, start Paper Mario Color Splash Recompiled again: it starts the game directly. To repair, update or change the "
-#ifdef __linux__
-              "game, start it with --setup (or use the shortcut's Setup action)."
-#else
-              "game, hold Shift while starting it."
-#endif
-        );
+        muted("To play, start Paper Mario Color Splash Recompiled again: it starts the game directly. To repair, update, change settings, or switch storage mode, hold Shift while starting it.");
     } else {
-#ifdef __APPLE__
-        if (!A.result_app.empty()) muted("The game: " + A.result_app + " (also in Launchpad and Spotlight).");
-#elif defined(_WIN32)
-        muted("The game: Start menu and desktop shortcut \"Paper Mario Color Splash Recompiled\".");
-#else
-        muted(A.desktop_entry_offered && !A.desktop_entry ? "The game: " + A.data_dir + "/play.sh."
-                                                          : "The game: your applications menu, or " + A.data_dir + "/play.sh.");
-#endif
-        muted("Game files and saves: " + A.data_dir);
+        muted("Game files, saves and settings: " + A.data_dir);
+        muted("To play, start Paper Mario Color Splash Recompiled again: it starts the game directly. Hold Shift while starting it to open Setup or switch between Portable and AppData.");
     }
     if (!A.save_msg.empty()) muted(A.save_msg);
     if (!A.leaving.empty()) {
@@ -1753,11 +1988,11 @@ static std::string data_dir_of(const std::string& pkg, const std::vector<std::st
     const char* home = SDL_getenv("HOME");
     return std::string(home ? home : ".") + "/Library/Application Support/wwhd";
 #elif defined(_WIN32)
-    // setup.py: os.environ.get("LOCALAPPDATA") or expanduser("~\\AppData\\Local"), then "PMCS"
+    // setup.py: os.environ.get("LOCALAPPDATA") or expanduser("~\\AppData\\Local"), then "Recolored"
     const char* root = SDL_getenv("LOCALAPPDATA");
-    if (root && *root) return std::string(root) + "\\PMCS";
+    if (root && *root) return std::string(root) + "\\Recolored";
     const char* profile = SDL_getenv("USERPROFILE");  // what expanduser("~") reads here
-    return std::string(profile ? profile : ".") + "\\AppData\\Local\\PMCS";
+    return std::string(profile ? profile : ".") + "\\AppData\\Local\\Recolored";
 #else
     const char* xdg = SDL_getenv("XDG_DATA_HOME");
     if (xdg && *xdg) return std::string(xdg) + "/wwhd";
@@ -2205,6 +2440,7 @@ int main(int argc, char** argv) {
         case Screen::Installing: screen_installing(); break;
         case Screen::Error: screen_error(); break;
         case Screen::Save: screen_save(); break;
+        case Screen::Options: screen_options(); break;
         case Screen::Done: screen_done(); break;
         case Screen::Fatal: screen_fatal(); break;
         }

@@ -5,6 +5,7 @@
 #ifdef PMCS_CNFP01
 #include "pmcs_hd_ui.h"
 #include "pmcs_letters.h"
+#include "pmcs_prompts.h"
 #include "backend.h"
 #include "deferred_dispatch.h"
 #include "draw_thread_locks.h"
@@ -32,6 +33,21 @@ bool font(const Surface& s) {
     const uint32_t head = s.addr - offset;
     return !memcmp(mem::ptr(head), "TGLP", 4) && ld32(head + 28) == s.addr &&
            ld8(head + 10) == s.slices && ld16(head + 24) == s.width && ld16(head + 26) == s.height;
+}
+
+bool extract_guest_bffnt_layout(const Surface& s, pmcs::prompts::FontLayout& out) {
+    constexpr unsigned offset = 0x2000 - 0x34;
+    if (s.format != 0x34 || s.slices != 1 || s.addr < mem::kMem2Start + offset + 0x34 || s.addr >= mem::kMem2End)
+        return false;
+    const uint32_t tglpAddr = s.addr - offset;
+    const uint32_t ffntAddr = tglpAddr - 0x34;
+    auto readGuest = [](uint32_t addr, size_t size) -> const uint8_t* {
+        if (addr < mem::kMem2Start || addr >= mem::kMem2End || size > mem::kMem2End - addr)
+            return nullptr;
+        return mem::ptr(addr);
+    };
+    return pmcs::prompts::parse_bffnt_layout(ffntAddr, tglpAddr, s.width, s.height,
+                                             mem::kMem2Start, readGuest, out);
 }
 
 struct Job {
@@ -94,6 +110,7 @@ struct Entry {
     uint32_t width, height, layers, format;
     size_t reserved;
     uint64_t used;
+    bool isPrompt = false;
 };
 struct Cache {
     std::unordered_map<uint64_t, Entry> items;
@@ -103,31 +120,46 @@ struct Cache {
 };
 std::unique_ptr<Cache> cache;
 bool active = false;
+bool hdUiActive = false;
+uint32_t promptGen = 0;
+bool promptInitialized = false;
+pmcs::prompts::PromptConfig activePrompt{};
 const bool trace = std::getenv("PMCS_HD_UI_LOG") != nullptr;
 
 void upload(Surface& image, const Job& job) {
     const auto& sheet = job.sheet;
-    image.width = sheet.width * 2;
-    image.height = sheet.height * 2;
+    const bool twoMips = sheet.enlarge2x && !sheet.enlarged.empty();
+    image.width = twoMips ? sheet.width * 2 : sheet.width;
+    image.height = twoMips ? sheet.height * 2 : sheet.height;
     image.slices = sheet.layers;
     image.dim = sheet.layers > 1 ? 5 : 1;
-    image.mips = 2;
+    image.mips = twoMips ? 2 : 1;
     image.format = job.result;
     image.fmt = format_info(image.format, false);
     end_encoder();
     create_surface_image(&image, false);
     transition_image(&image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    const size_t offset = (sheet.enlarged.size() + 15) & ~size_t(15);
-    const auto stage = allocate_upload(offset + sheet.original.size(), 16);
-    memcpy(stage.mapped, sheet.enlarged.data(), sheet.enlarged.size());
-    memcpy(static_cast<uint8_t*>(stage.mapped) + offset, sheet.original.data(), sheet.original.size());
-    VkBufferImageCopy copies[2]{};
-    for (unsigned i = 0; i < 2; ++i) {
-        copies[i].bufferOffset = stage.offset + (i ? offset : 0);
-        copies[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, sheet.layers};
-        copies[i].imageExtent = {image.width >> i, image.height >> i, 1};
+    if (twoMips) {
+        const size_t offset = (sheet.enlarged.size() + 15) & ~size_t(15);
+        const auto stage = allocate_upload(offset + sheet.original.size(), 16);
+        memcpy(stage.mapped, sheet.enlarged.data(), sheet.enlarged.size());
+        memcpy(static_cast<uint8_t*>(stage.mapped) + offset, sheet.original.data(), sheet.original.size());
+        VkBufferImageCopy copies[2]{};
+        for (unsigned i = 0; i < 2; ++i) {
+            copies[i].bufferOffset = stage.offset + (i ? offset : 0);
+            copies[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, sheet.layers};
+            copies[i].imageExtent = {image.width >> i, image.height >> i, 1};
+        }
+        record::vkCmdCopyBufferToImage(command_buffer(), stage.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, copies);
+    } else {
+        const auto stage = allocate_upload(sheet.original.size(), 16);
+        memcpy(stage.mapped, sheet.original.data(), sheet.original.size());
+        VkBufferImageCopy copy{};
+        copy.bufferOffset = stage.offset;
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, sheet.layers};
+        copy.imageExtent = {image.width, image.height, 1};
+        record::vkCmdCopyBufferToImage(command_buffer(), stage.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     }
-    record::vkCmdCopyBufferToImage(command_buffer(), stage.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, copies);
     transition_image(&image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     ++g_surface_epoch;
 }
@@ -159,18 +191,33 @@ Surface* replacement(Surface* s) {
     }
     if (c.jobs >= maxJobs) return nullptr;
     const bool glyph = font(*s);
+    pmcs::prompts::TargetKind promptKind = pmcs::prompts::TargetKind::None;
+    pmcs::prompts::FontLayout fontLayout{};
+    bool isPrompt = false;
+    if (glyph) {
+        if (extract_guest_bffnt_layout(*s, fontLayout)) isPrompt = true;
+    } else if (s->slices == 1) {
+        promptKind = pmcs::prompts::classify_picture(key, s->width, s->height, s->format);
+        if (promptKind != pmcs::prompts::TargetKind::None) isPrompt = true;
+    }
+    const bool wantPrompt = isPrompt && activePrompt.active();
+    if (!hdUiActive && !wantPrompt) return nullptr;
     bool preserveTones = false;
-    if (!glyph && (s->slices != 1 || !picture(key, s->width, s->height, s->format, &preserveTones))) return nullptr;
+    const bool inCatalog = hdUiActive && !glyph && s->slices == 1 &&
+                           picture(key, s->width, s->height, s->format, &preserveTones);
+    if (!wantPrompt && !glyph && !inCatalog) return nullptr;
 
     // Bound both work in flight and completed images awaiting publication.
+    const size_t mult = hdUiActive ? 5 : 2;
     const size_t bytes = size_t(s->width) * s->height * s->slices *
-                         (s->format == 0x34 ? 1 : s->format == 0x35 ? 2 : 4) * 5;
+                         (s->format == 0x34 ? 1 : s->format == 0x35 ? 2 : 4) * mult;
     if (bytes + c.pending > maxPending) return nullptr;
     auto job = std::make_shared<Job>();
-    job->sheet = {s->width, s->height, s->slices, s->format, {}, {}, preserveTones};
+    job->sheet = {s->width, s->height, s->slices, s->format, {}, {}, preserveTones,
+                  hdUiActive, promptKind, activePrompt, std::move(fontLayout), glyph || inCatalog};
     job->compress = !s->bcDecoded;
     if (!snapshot(s, job->sheet.original)) return nullptr;
-    try { c.worker.enqueue(job, glyph || s->width * s->height <= 8192); }
+    try { c.worker.enqueue(job, isPrompt || glyph || s->width * s->height <= 8192); }
     catch (const std::system_error& ex) {
         LOG("[HD UI] cannot start texture worker: %s", ex.what());
         enabled = false;
@@ -184,6 +231,7 @@ Surface* replacement(Surface* s) {
     entry.format = s->format;
     entry.reserved = bytes;
     entry.used = R.frame;
+    entry.isPrompt = isPrompt;
     c.pending += bytes;
     ++c.jobs;
     return nullptr;
@@ -200,13 +248,43 @@ bool is_replacement(const Surface* s) {
 void publish() {
     // Called at swap, after all draw threads have joined. Descriptors can only
     // switch between the original and its companion at a frame boundary.
-    const bool requested = enabled.load(std::memory_order_relaxed);
-    if (active != requested) {
-        if (requested && !cache) cache = std::make_unique<Cache>();
-        if (!requested) clear();
-        active = requested;
+    const bool requestedHd = enabled.load(std::memory_order_relaxed);
+    const uint32_t curGen = input_map::generation();
+    if (!promptInitialized || curGen != promptGen) {
+        const auto nextPrompt = pmcs::prompts::current_config();
+        if (nextPrompt != activePrompt) {
+            activePrompt = nextPrompt;
+            if (cache) {
+                for (auto it = cache->items.begin(); it != cache->items.end();) {
+                    if (!it->second.isPrompt) { ++it; continue; }
+                    if (it->second.job) {
+                        --cache->jobs;
+                        cache->pending -= it->second.reserved;
+                    }
+                    if (it->second.image.image) {
+                        cache->resident -= it->second.image.allocationBytes;
+                        destroy_surface_image(&it->second.image);
+                    }
+                    it = cache->items.erase(it);
+                }
+                ++g_surface_epoch;
+            }
+        }
+        promptGen = curGen;
+        promptInitialized = true;
+    }
+    const bool wantActive = requestedHd || activePrompt.active();
+    if (hdUiActive != requestedHd) {
+        if (cache) clear();
+        hdUiActive = requestedHd;
         ++g_surface_epoch;
-        LOG("[HD UI] %s", active ? "enabled" : "disabled");
+        LOG("[HD UI] %s", hdUiActive ? "enabled" : "disabled");
+    }
+    if (active != wantActive) {
+        if (wantActive && !cache) cache = std::make_unique<Cache>();
+        if (!wantActive) clear();
+        active = wantActive;
+        ++g_surface_epoch;
     }
     if (!active || !cache->jobs) return;
     auto& c = *cache;
@@ -218,6 +296,9 @@ void publish() {
         --c.jobs;
         c.pending -= e.reserved;
         if (!job->result) continue;
+        if (e.isPrompt && job->sheet.promptKind == pmcs::prompts::TargetKind::None &&
+            job->sheet.fontLayout.cells.empty())
+            e.isPrompt = false;
         try {
             upload(e.image, *job);
             e.image.contentHash = key;
@@ -246,6 +327,10 @@ void publish() {
 
 void shutdown() {
     active = false;
+    hdUiActive = false;
+    promptGen = 0;
+    promptInitialized = false;
+    activePrompt = {};
     clear();
     cache.reset();
 }

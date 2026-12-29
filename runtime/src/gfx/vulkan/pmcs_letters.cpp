@@ -276,16 +276,49 @@ uint32_t prepare(Sheet& sheet, bool compress) {
         if (layers != 1 || area > 512 * 1024) return 0;
         if (fmt == 0x433) sheet.original = gfxvk::bc::decode(sheet.original, w, h, 1, 3);
         if (sheet.original.size() != area * 4) return 0;
+        prompts::TargetKind kind = sheet.promptKind;
+        if (kind == prompts::TargetKind::TxtMaybe224) {
+            kind = prompts::detect_txt_224(sheet.original.data(), int(w), int(h));
+            sheet.promptKind = kind;
+            if (kind == prompts::TargetKind::None && (!sheet.enlarge2x || !sheet.allowHdFallback)) return 0;
+        } else if (kind == prompts::TargetKind::TitlePushAMaybe) {
+            kind = prompts::detect_title_push_a(sheet.original.data(), int(w), int(h));
+            sheet.promptKind = kind;
+            if (kind == prompts::TargetKind::None && (!sheet.enlarge2x || !sheet.allowHdFallback)) return 0;
+        }
+        const bool doPatch = (kind != prompts::TargetKind::None && sheet.promptConfig.active());
+        if (!sheet.enlarge2x) {
+            if (!doPatch) return 0;
+            if (!prompts::patch_picture(kind, sheet.promptConfig, sheet.original.data(), int(w), int(h), 1))
+                return 0;
+            sheet.enlarged.clear();
+            return 0x41a;
+        }
         sheet.enlarged.resize(area * 16);
         enlarge_picture(sheet.original.data(), w, h, sheet.enlarged.data());
+        if (doPatch) {
+            prompts::patch_picture(kind, sheet.promptConfig, sheet.enlarged.data(), int(2 * w), int(2 * h), 2);
+            prompts::patch_picture(kind, sheet.promptConfig, sheet.original.data(), int(w), int(h), 1);
+        }
         return 0x41a;
     }
     const unsigned channels = fmt == 0x34 ? 1 : 2;
     const auto rgba = gfxvk::bc::decode(sheet.original, w, h, layers, fmt & 15);
+    const bool doFontPatch = (layers == 1 && fmt == 0x34 && !sheet.fontLayout.cells.empty() &&
+                              sheet.promptConfig.active());
+    if (!sheet.enlarge2x) {
+        if (!doFontPatch) return 0;
+        sheet.original.resize(area);
+        for (size_t i = 0; i < area; ++i) sheet.original[i] = rgba[i * 4];
+        prompts::patch_font_sheet(sheet.fontLayout, sheet.promptConfig, sheet.original.data(), 1);
+        sheet.enlarged.clear();
+        return 0x01;
+    }
     // Preserve the original luminance and opacity of painted surfaces. The
     // glyph filter thresholds both channels and can turn dark gray into black.
     // Keep the filtered channels in R8/RG8 to avoid a second lossy encode.
-    compress = compress && !sheet.preserveTones && !(w % 4) && !(h % 4);
+    // Keep prompt-patched font sheets in R8 so crisp SDF shapes never get BC4 ringing.
+    compress = compress && !sheet.preserveTones && !doFontPatch && !(w % 4) && !(h % 4);
     if (!compress) {
         sheet.original.resize(area * layers * channels);
         for (size_t i = 0; i < area * layers; ++i)
@@ -306,6 +339,10 @@ uint32_t prepare(Sheet& sheet, bool compress) {
             } else {
                 enlarge(plane.data(), w, h, big[c].data(), true);
             }
+        }
+        if (doFontPatch && layer == 0) {
+            prompts::patch_font_sheet(sheet.fontLayout, sheet.promptConfig, big[0].data(), 2);
+            prompts::patch_font_sheet(sheet.fontLayout, sheet.promptConfig, sheet.original.data(), 1);
         }
         if (compress) {
             const auto blocks = packed(big, channels, 2*w, 2*h);

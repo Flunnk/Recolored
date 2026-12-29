@@ -718,7 +718,14 @@ void run(Worker& w, std::vector<uint8_t> seed) {
         {
           std::lock_guard lock(w.mutex);
           if (w.stopped) { w.compiling.erase(key); break; }
-          if (w.consumed.contains(key)) { w.compiling.erase(key); ++cancels; continue; }
+          if (w.consumed.contains(key)) {
+            w.compiling.erase(key);
+            ++cancels;
+#ifdef PMCS_CNFP01
+            if (!ahead && !spec) ++pmcs::warm_done;
+#endif
+            continue;
+          }
         }
         WarmPipeline result;
         VkResult compiled;
@@ -802,7 +809,23 @@ void start_pipeline_worker(VkDevice device, PipelineRecipeFingerprint fingerprin
   w.device = device; w.fingerprint = fingerprint; w.path = std::move(path);
   w.headstartPath = std::move(headstartPath);
   w.saver = std::thread(save_loop, std::ref(w));
+#ifdef PMCS_CNFP01
+  // PMCS queues every group up front. Do not park the last compiler waiting
+  // for archives, even when the imported recipe file has group metadata.
+  w.drainExit = true;
+  pmcs::warmup = pmcs::WarmupStage::Compiling;
+  try {
+    w.thread = std::thread([&w, seed = std::move(cacheSeed)]() mutable {
+      run(w, std::move(seed)); // includes empty caches, record-only and error exits
+      pmcs::warmup = pmcs::WarmupStage::Drained;
+    });
+  } catch (...) {
+    pmcs::warmup = pmcs::WarmupStage::Idle;
+    throw;
+  }
+#else
   w.thread = std::thread(run, std::ref(w), std::move(cacheSeed));
+#endif
 }
 bool take_warm_pipeline(const std::vector<uint8_t>& key,
     const std::array<std::vector<uint32_t>, 2>& spirv,

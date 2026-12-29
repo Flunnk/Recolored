@@ -7,6 +7,7 @@
 #include "Cafe/HW/Latte/Core/Latte.h"
 #include "Cafe/HW/Latte/LatteAddrLib/LatteAddrLib.h"
 #include "gfx/vulkan/bc_reference.h"
+#include "gfx/vulkan/pmcs_prompts.h"
 #include <fstream>
 #include <filesystem>
 
@@ -120,7 +121,7 @@ static void connector(Bytes& image,int i,int endX,int endY) {
     }
 }
 
-static Bytes compose(int lang) {
+static Bytes compose(int lang, const pmcs::prompts::PromptConfig& promptCfg) {
     Bytes image(width*height*4);
     const auto root=std::filesystem::u8path(config::game_dir)/"content";
     auto manual=load(root/"Graphics/UI/Fld/Manual.bfres.lz");
@@ -162,6 +163,7 @@ static Bytes compose(int lang) {
             }
             memcpy(&pixels[(y*w+x)*4],src,4);
         }
+        pmcs::prompts::stamp_menu_button(pixels.data(), w, 86, 47.f, i ? 38.f : 43.f, i == 0, promptCfg);
         // Match the native font pass: blend coverage in linear light.
         auto linear=[](int v) {
             float t=v/255.f;
@@ -218,9 +220,13 @@ static bool attach(unsigned fres) {
     const bool original=ld32(quad)==0xd880d200 && ld32(quad+48)==0x58805200;
     const bool resized=ld32(quad)==0xdc80d700 && ld32(quad+48)==0x5c805700;
     if(!original && !resized) return false;
-    // Console language is selected once at startup. Keep the texture alive
-    // across menu instances, including queued frames from the closing slide.
-    static const auto rgba=[] {
+    // Console language is selected once at startup. Rebuild only if the active
+    // controller prompt style changes so icons follow hot-swaps live.
+    static pmcs::prompts::PromptConfig cachedCfg{};
+    static Bytes rgba;
+    static bool built = false;
+    const auto nowCfg = pmcs::prompts::current_config();
+    if (!built || nowCfg != cachedCfg) {
         int lang=game_lang::started();
 #ifdef PMCS_CNFE01
         // CNFE01 (USA) contains EN (1), FR (2), ES (5), PT (9).
@@ -229,8 +235,10 @@ static bool attach(unsigned fres) {
         // CNFP01 contains eight European language packs.
         if(lang<1 || lang>=game_lang::kLanguages || lang==6 || lang==7 || lang==11) lang=1;
 #endif
-        return compose(lang);
-    }();
+        rgba = compose(lang, nowCfg);
+        cachedCfg = nowCfg;
+        built = true;
+    }
     const auto image=image_address();
     // Restoring a state made before the first menu clears the texture.
     if (std::memcmp(mem::ptr(image),rgba.data(),rgba.size())) {

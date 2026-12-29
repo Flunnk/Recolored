@@ -13,6 +13,10 @@ void choose_mod_source(bool folder, std::function<void(std::string)> chosen);
 void choose_save_folder(std::function<void(std::string)> chosen);  // Settings > Saves > Save folder (not on Android)
 // any file or folder (the world editor's model import and export): `extension` limits files ("glb"; empty: any)
 void choose_file(const char* title, const char* extension, bool folder, std::function<void(std::string)> chosen);
+// Save-file dialog: filter_name (e.g. "Save archive (*.zip)"), extension (e.g. "zip"),
+// default_location (folder or full default path, e.g. ".../recolored-save-2026-12-29.zip").
+void save_file(const char* title, const char* filter_name, const char* extension,
+               const char* default_location, std::function<void(std::string)> chosen);
 void post(std::function<void()> fn);  // run on the main thread (soon, in order)
 
 // persistent settings: display.plist (AppKit) or <config dir>/settings.ini (SDL host). Test runs
@@ -56,6 +60,7 @@ const char* name();                // "AppKit" or "SDL"
 void set_clipboard(const std::string& text);  // main thread: put text on the system clipboard
 bool can_open_folder();            // open_folder works on this host (not on Android)
 void open_folder(const std::string& path);    // main thread: show a folder in the file manager (Finder, Explorer, ...)
+void open_url(const std::string& url);        // main thread: open an https:// URL in the default browser
 // main thread: Settings > Quit Game, answered: end the game the way closing the TV window does (SDL host:
 // SDL_EVENT_QUIT; Android also closes the app's task) or the app menu's Quit (AppKit host)
 void quit();

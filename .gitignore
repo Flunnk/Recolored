@@ -42,8 +42,8 @@ headstart.bin
 # local coordination board
 /task.md
 
-# Release template is fetched from the pinned private repository.
-/tools/shadercache/template.bin
+# Track the guarded code-free WWHT0003 release template for Recolored.
+!/tools/shadercache/template.bin
 
 # Prebuilt Wind Waker HD tools and unused SDK variants
 /tools/bin/wwhd-extract.exe

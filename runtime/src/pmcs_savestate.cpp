@@ -1,6 +1,7 @@
 // CNFE01 persistent full states. This translation unit replaces
 // the SDK's WWHD savestate.cpp, including its public API, in the USA build.
 #include "pmcs_state.h"
+#include "pmcs_boot.h"
 #include "pmcs_state_file.h"
 #include "pmcs_state_paint.h"
 #include "pmcs_query.h"
@@ -443,6 +444,12 @@ bool restore(Image& image,std::string& why,bool& retry,unsigned field,const stat
 // Overlay, hotkeys and callbacks share one mailbox. The worker never touches
 // guest memory. It only receives an owned byte buffer or an immutable receipt.
 void enqueue(int slot,bool load,Done done) {
+    // F6 and the slot picker can synthesize a title confirmation without a
+    // VPAD press. Reject it now. The progress HUD already explains the wait.
+    if (pmcs::warming()) {
+        if (done) done(false,"Compiling shaders");
+        return;
+    }
     std::string why;
     {
         std::lock_guard lock(ui);
@@ -594,11 +601,64 @@ void pump(Operation& op) {
 void unsupported(Done done) {
     if (done) done(false,"Only numbered CNFE01 full states are supported");
 }
+
+// CNFE01 title update (0244025C). Seek within the active title layout.
+// The guest still applies the final pose, sets its completion flag, starts
+// the next clip and waits for the title field before accepting confirmation.
+void seek_title_clip(Cpu* tmp,uint32_t layout,unsigned slot) {
+    if (!layout) return;
+    const auto player=ld32(layout+0x78);
+    if (!player || !ld32(player)) return;
+    const auto track=ld32(player)+slot*0x100;
+    const auto clip=ld32(track+0xe8);
+    if (!clip || ld8(track+0x55) || ld8(track+0xc0)) return;
+    // Start the looping prompt on its visible beat. The other two tracks
+    // (logo and fade) are one-shots and should run to completion.
+    const auto end=ldf32(clip+8);
+    const auto targetFrame=slot==1 ? end/3 : end;
+    if (!(targetFrame>ldf32(track+0x4c))) return;
+    // Use the native seek so the player also updates its animation clock.
+    tmp->f[1].ps0=tmp->f[1].ps1=targetFrame;
+    guest_call(tmp,0x02353c40,{track});
+}
+
+void advance_title(Cpu* c,unsigned phase) {
+    static bool skipping=false;
+    if (phase<6 || phase>10 || pmcs::warming() || !pmcs::scan_ready ||
+        route!=Route::Idle || !pmcs::qol::titleSkip) {
+        skipping=false;
+        return;
+    }
+    const auto title=c->r[3];
+    Cpu tmp=*c;
+    if (!skipping) {
+        if (phase==10) return;
+        // Same mapped trigger (not held buttons) as the title at 0243FBA0.
+        const auto pad=ld32(0x100b5edc);
+        if (!pad || !ld32(pad) || !(guest_call(&tmp,ld32(ld32(pad)+0x1c),{pad}) & 0x100u)) return;
+        skipping=true;
+        LOG("[pmcs] Skip title animation at frame %llu",(unsigned long long)render::frame_count());
+    }
+    // Allow setup to complete if A was pressed during the first scan.
+    if (phase==8 || phase==10) {
+        const auto layout=guest_call(&tmp,0x02414a40,{title+0x60});
+        if (phase==8) {
+            seek_title_clip(&tmp,layout,0);
+        } else {
+            seek_title_clip(&tmp,layout,1);
+            seek_title_clip(&tmp,layout,2);
+            skipping=false;
+        }
+    } else if (phase==9) {
+        seek_title_clip(&tmp,ld32(title+0x164),0); // sepia to full color
+    }
+}
 } // namespace
 
 extern "C" void pmcs_ss_title(Cpu* c) {
     if (!c->main_thread) return;
     const auto phase=ld32(c->r[3]+0x40);
+    advance_title(c,phase);
     titleSeen=phase<=1 || (phase>=5 && phase<=11);
     static unsigned last=~0u;
     if (last!=phase) {
@@ -607,7 +667,7 @@ extern "C" void pmcs_ss_title(Cpu* c) {
     }
 }
 extern "C" unsigned pmcs_ss_confirm(unsigned buttons) {
-    if (route==Route::Reading) return buttons & ~0x100u;
+    if (pmcs::warming() || route==Route::Reading) return buttons & ~0x100u;
     if (route!=Route::Armed) return buttons;
     state::titleBootstrap=true;
     route=Route::Confirmed;
@@ -684,7 +744,8 @@ SlotInfo slot_info(int n) {
     const auto& slot=slots[n];
     info.path=path(n);
     info.used=slot.receipt.bytes!=0 || !slot.error.empty();
-    info.compatible=slot.receipt.bytes && (from_title(slot.receipt) || slot.receipt.stage==pmcs::current_stage());
+    info.compatible=!pmcs::warming() && slot.receipt.bytes &&
+                    (from_title(slot.receipt) || slot.receipt.stage==pmcs::current_stage());
     info.area=slot.receipt.stage;
     info.when=slot.error;
     if (slot.receipt.bytes) {

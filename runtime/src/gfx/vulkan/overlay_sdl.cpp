@@ -157,24 +157,55 @@ void post(std::function<void()> fn) {
     g_posted.push_back(std::move(fn));
 }
 void choose_file(const char* title, const char* extension, bool folder, std::function<void(std::string)> chosen) {
-    (void)title;
+    const std::string label = (title && *title) ? title : "Files";
     const std::string ext = extension ? extension : "";
-    post([ext, folder, chosen] {
-        auto callback = new std::function<void(std::string)>(chosen);
-        auto done = [](void* context, const char* const* files, int) {
-            auto fn = static_cast<std::function<void(std::string)>*>(context);
-            if (files && files[0]) (*fn)(files[0]);
-            delete fn;
+    post([label, ext, folder, chosen] {
+        struct DialogCtx {
+            std::function<void(std::string)> fn;
+            std::string label;
+            std::string pattern;
+            SDL_DialogFileFilter filter{};
         };
-        if (folder) SDL_ShowOpenFolderDialog(done, callback, nullptr, nullptr, false);
-        else if (!ext.empty()) {
-            static std::string pattern;
-            pattern = ext;
-            static SDL_DialogFileFilter filter[1];
-            filter[0] = {"Model", pattern.c_str()};
-            SDL_ShowOpenFileDialog(done, callback, nullptr, filter, 1, nullptr, false);
+        auto* ctx = new DialogCtx{chosen, label, ext, {}};
+        auto done = [](void* context, const char* const* files, int) {
+            auto* c = static_cast<DialogCtx*>(context);
+            if (files && files[0]) c->fn(files[0]);
+            delete c;
+        };
+        if (folder) SDL_ShowOpenFolderDialog(done, ctx, nullptr, nullptr, false);
+        else if (!ctx->pattern.empty()) {
+            ctx->filter = {ctx->label.c_str(), ctx->pattern.c_str()};
+            SDL_ShowOpenFileDialog(done, ctx, nullptr, &ctx->filter, 1, nullptr, false);
         } else
-            SDL_ShowOpenFileDialog(done, callback, nullptr, nullptr, 0, nullptr, false);
+            SDL_ShowOpenFileDialog(done, ctx, nullptr, nullptr, 0, nullptr, false);
+    });
+}
+void save_file(const char* title, const char* filter_name, const char* extension,
+               const char* default_location, std::function<void(std::string)> chosen) {
+    (void)title;
+    const std::string label = (filter_name && *filter_name) ? filter_name : "Files";
+    const std::string ext = extension ? extension : "";
+    const std::string def = default_location ? default_location : "";
+    post([label, ext, def, chosen] {
+        struct DialogCtx {
+            std::function<void(std::string)> fn;
+            std::string label;
+            std::string pattern;
+            SDL_DialogFileFilter filter{};
+        };
+        auto* ctx = new DialogCtx{chosen, label, ext, {}};
+        auto done = [](void* context, const char* const* files, int) {
+            auto* c = static_cast<DialogCtx*>(context);
+            if (files && files[0]) c->fn(files[0]);
+            delete c;
+        };
+        const char* defaultPtr = def.empty() ? nullptr : def.c_str();
+        if (!ctx->pattern.empty()) {
+            ctx->filter = {ctx->label.c_str(), ctx->pattern.c_str()};
+            SDL_ShowSaveFileDialog(done, ctx, nullptr, &ctx->filter, 1, defaultPtr);
+        } else {
+            SDL_ShowSaveFileDialog(done, ctx, nullptr, nullptr, 0, defaultPtr);
+        }
     });
 }
 void choose_mod_source(bool folder, std::function<void(std::string)> chosen) {
@@ -289,6 +320,9 @@ void graphics_changed() {
     put("pmcsQolCardUpgrades", {"PMCS_QOL_CARD_UPGRADES"}, pmcs::qol::cardUpgrades.load() ? "1" : "0");
     put("pmcsQolInstantText", {"PMCS_QOL_INSTANT_TEXT"}, pmcs::qol::instantText.load() ? "1" : "0");
     put("pmcsQolIntroSkip", {"PMCS_QOL_INTRO_SKIP"}, pmcs::qol::introSkip.load() ? "1" : "0");
+#ifdef PMCS_CNFE01
+    put("pmcsQolTitleSkip", {}, pmcs::qol::titleSkip.load() ? "1" : "0");
+#endif
     put("pmcsCheatNoKamek", {"PMCS_CHEAT_NO_KAMEK"}, pmcs::qol::cheatNoKamek.load() ? "1" : "0");
     put("pmcsCheatFreeSpin", {"PMCS_CHEAT_FREE_SPIN"}, pmcs::qol::cheatFreeSpin.load() ? "1" : "0");
     for (const auto& option : pmcs::qol::cardOptions)
@@ -401,6 +435,9 @@ void load_saved_options() {
     pmcs::qol::cardUpgrades = load_qol_bool("pmcsQolCardUpgrades", "PMCS_QOL_CARD_UPGRADES");
     pmcs::qol::instantText = load_qol_bool("pmcsQolInstantText", "PMCS_QOL_INSTANT_TEXT");
     pmcs::qol::introSkip = load_qol_bool("pmcsQolIntroSkip", "PMCS_QOL_INTRO_SKIP");
+#ifdef PMCS_CNFE01
+    pmcs::qol::titleSkip = !v.count("pmcsQolTitleSkip") || num("pmcsQolTitleSkip") != 0;
+#endif
     pmcs::qol::cheatNoKamek = load_qol_bool("pmcsCheatNoKamek", "PMCS_CHEAT_NO_KAMEK");
     pmcs::qol::cheatFreeSpin = load_qol_bool("pmcsCheatFreeSpin", "PMCS_CHEAT_FREE_SPIN");
     for (const auto& option : pmcs::qol::cardOptions)
@@ -617,6 +654,9 @@ void set_clipboard(const std::string& text) { SDL_SetClipboardText(text.c_str())
 #ifdef __ANDROID__
 bool can_open_folder() { return false; }  // app-private storage: no file manager shows it
 void open_folder(const std::string&) {}
+void open_url(const std::string& url) {
+    if (!SDL_OpenURL(url.c_str())) LOG("[overlay] cannot open %s: %s", url.c_str(), SDL_GetError());
+}
 #else
 bool can_open_folder() { return true; }
 void open_folder(const std::string& path) {
@@ -634,6 +674,9 @@ void open_folder(const std::string& path) {
             url += hex;
         }
     }
+    if (!SDL_OpenURL(url.c_str())) LOG("[overlay] cannot open %s: %s", url.c_str(), SDL_GetError());
+}
+void open_url(const std::string& url) {
     if (!SDL_OpenURL(url.c_str())) LOG("[overlay] cannot open %s: %s", url.c_str(), SDL_GetError());
 }
 #endif

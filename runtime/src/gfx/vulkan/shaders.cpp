@@ -1487,6 +1487,7 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     // Exact GLSL+metadata aliases above still share the same Shader object.
     // Computed from the full text, so the recorded identity is unchanged.
     shader->pipelineId = portable_output_identity(*shader);
+    if (!shadowTwin) record_live_shader_state(regs, vertex, !vertex && linkedVs && linkedVs->dec, shader->pipelineId);
     // The compiler job owns its own copy of the text; keep it here only for
     // the verification modes.
     if (retain_shader_source())

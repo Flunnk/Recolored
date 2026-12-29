@@ -57,7 +57,8 @@ struct PipelineWarmupResult { size_t ready = 0, failed = 0; };
 // runs on a compiling thread, one call at a time.
 PipelineWarmupResult warm_resolved_pipeline_recipes(std::vector<std::shared_ptr<PipelineRecipe>> recipes,
     const std::function<void(size_t)>& progress = {});
-// Offline warming only: finish the whole startup queue instead of cancelling it.
+// Finish the whole startup queue instead of cancelling it. PMCS calls this
+// at a frame boundary after the worker signals completion.
 PipelineWarmupResult finish_pipeline_warmup();
 // Offline warming only: compile every recipe of the database not compiled yet (WWHD_VK_WARM_PRUNE: the rebuilt
 // driver cache then holds all of them), in first-seen order.

@@ -1,10 +1,10 @@
 (function () {
   'use strict';
 
-  var DEFAULT_VERSION = 'v0.2.1-beta';
-  var DEFAULT_SIZE_BYTES = 40475034; // 38.6 MiB fallback matching v0.2.1-beta release notes
+  var DEFAULT_VERSION = 'v0.2.2-beta';
+  var DEFAULT_SIZE_BYTES = 41279583; // 39.4 MiB fallback matching v0.2.2-beta release notes
   var DEFAULT_RELEASE_PAGE = 'https://github.com/Flunnk/Recolored/releases/latest';
-  var DEFAULT_CHECKSUMS_URL = 'https://github.com/Flunnk/Recolored/releases/download/v0.2.1-beta/SHA256SUMS.txt';
+  var DEFAULT_CHECKSUMS_URL = 'https://github.com/Flunnk/Recolored/releases/download/v0.2.2-beta/SHA256SUMS.txt';
   var API_URL = 'https://api.github.com/repos/Flunnk/Recolored/releases/latest';
   var RELEASE_CACHE_KEY = 'recolored-latest-release-v1';
   var RELEASE_CACHE_TTL_MS = 10 * 60 * 1000;

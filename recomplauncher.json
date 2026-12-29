@@ -158,6 +158,17 @@
       "defaults": { "pmcsOutputFps": "0" }
     },
     {
+      "id": "shader_compile",
+      "label": "Shader Compile",
+      "group": "Performance",
+      "help": "Fast compiles unseen shaders asynchronously to eliminate stutter (recommended). Exact waits for every new pipeline before drawing.",
+      "choices": [
+        { "label": "Fast (Recommended)", "set": { "backgroundShaders": "fast" } },
+        { "label": "All known (Exact)", "set": { "backgroundShaders": "all" } }
+      ],
+      "defaults": { "backgroundShaders": "fast" }
+    },
+    {
       "id": "vulkan_compat",
       "label": "Vulkan Compatibility",
       "group": "Performance",

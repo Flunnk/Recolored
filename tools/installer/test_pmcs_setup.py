@@ -14,8 +14,9 @@ import unittest
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
-from pmcs_setup import (EXE, cached_compiler, compiler_storage, install, prepare,
-                        remove_cached_compiler, remove_leftovers, validate, wizard)
+from pmcs_setup import (DEFAULT_SETTINGS, EXE, cached_compiler, compiler_storage, default_data_dir,
+                        install, prepare, read_initial_settings, remove_cached_compiler,
+                        remove_leftovers, switch_storage, validate, wizard, write_initial_settings)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recomp"))
 import builds
@@ -320,6 +321,277 @@ class PrepareTests(unittest.TestCase):
         lines2 = []
         self.assertEqual(prepare(self.pkg, self.data, str(wua_path), say=lines2.append), 0)
         self.assertEqual(lines2[-1], "progress 1 Already built")
+
+
+class SettingsAndStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.gettempdir()) / ("pmcs-stg-" + uuid.uuid4().hex)
+        self.pkg = self.root / "pkg"
+        self.appdata = self.root / "localappdata" / "Recolored"
+        self.pkg.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def test_default_data_dir_modes(self):
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(self.root / "localappdata"), "RECOMPLAUNCHER_DATA": ""}):
+            self.assertEqual(default_data_dir(self.pkg), self.appdata)
+            (self.pkg / "portable.txt").write_text("portable\n", encoding="utf-8")
+            self.assertEqual(default_data_dir(self.pkg), self.pkg.resolve() / "data-pmcs")
+            with patch.dict(os.environ, {"RECOMPLAUNCHER_DATA": str(self.root / "override")}):
+                self.assertEqual(default_data_dir(self.pkg), self.root / "override")
+
+    def test_read_and_write_initial_settings(self):
+        data = self.pkg / "data-pmcs"
+        self.assertEqual(read_initial_settings(data), DEFAULT_SETTINGS)
+        self.assertEqual(DEFAULT_SETTINGS["backgroundShaders"], "fast")
+
+        # Seed existing unrelated settings.ini key and controls.json bindings
+        user = data / "user"
+        user.mkdir(parents=True)
+        (user / "settings.ini").write_text(
+            "# comment\ncustomKey=hello\nresScale=1\nbackgroundShaders=all\n",
+            encoding="utf-8",
+        )
+        (user / "controls.json").write_text(json.dumps({
+            "version": 2,
+            "shortcuts_version": 3,
+            "controller": {"a": "b"},
+            "options": {"format": 2, "stick_deadzone": 0.2},
+        }), encoding="utf-8")
+
+        write_initial_settings(data, {
+            "tvFullScreen": "1",
+            "resScale": "2",
+            "aspectMode": "3",
+            "pmcsHdUi": "0",
+            "pmcsNativeFps": "120",
+            "backgroundShaders": "fast",
+            "button_prompts": "playstation",
+        })
+        ini = (user / "settings.ini").read_text(encoding="utf-8")
+        self.assertIn("customKey=hello", ini)
+        self.assertIn("# comment", ini)
+        self.assertIn("resScale=2", ini)
+        self.assertIn("backgroundShaders=fast", ini)
+
+        ctrl = json.loads((user / "controls.json").read_text(encoding="utf-8"))
+        self.assertEqual(ctrl["controller"], {"a": "b"})
+        self.assertEqual(ctrl["options"]["stick_deadzone"], 0.2)
+        self.assertEqual(ctrl["options"]["button_prompts"], "playstation")
+
+        # Setting back to auto removes button_prompts
+        write_initial_settings(data, {"button_prompts": "auto"})
+        ctrl2 = json.loads((user / "controls.json").read_text(encoding="utf-8"))
+        self.assertNotIn("button_prompts", ctrl2["options"])
+
+        # Fresh controls.json creation when absent
+        (user / "controls.json").unlink()
+        write_initial_settings(data, {"button_prompts": "playstation"})
+        fresh = json.loads((user / "controls.json").read_text(encoding="utf-8"))
+        self.assertEqual(fresh, {
+            "version": 2,
+            "shortcuts_version": 3,
+            "options": {"format": 2, "button_prompts": "playstation"},
+        })
+
+    def test_switch_storage_and_wizard_commands(self):
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(self.root / "localappdata"), "RECOMPLAUNCHER_DATA": ""}):
+            pdir = self.pkg.resolve() / "data-pmcs"
+            (self.pkg / "portable.txt").write_text("portable\n", encoding="utf-8")
+            (self.pkg / "sdk/pmcs/bin").mkdir(parents=True)
+            (self.pkg / "sdk/manifest.json").write_text(json.dumps({"version": "v0.2.2-beta"}))
+            (self.pkg / "sdk/pmcs/rpx.sha256").write_text("0" * 64)
+            (self.pkg / "sdk/pmcs" / EXE).write_bytes(b"exe")
+
+            # Seed portable install
+            (pdir / "bin").mkdir(parents=True)
+            (pdir / EXE).write_bytes(b"game-exe")
+            (pdir / "save").mkdir()
+            (pdir / "save/slot.sav").write_bytes(b"save-data")
+            (pdir / "install.json").write_text(json.dumps({"version": "v0.2.2-beta", "exe": EXE, "game_dir": "game"}))
+
+            # Welcome-style toggle without migration
+            target, warn = switch_storage(self.pkg, pdir, False, migrate=False)
+            self.assertEqual(target, self.appdata.resolve())
+            self.assertFalse((self.pkg / "portable.txt").exists())
+            self.assertTrue((pdir / "save/slot.sav").is_file())
+            self.assertEqual(warn, "")
+
+            # Switch back to portable without migration
+            target, _ = switch_storage(self.pkg, self.appdata, True, migrate=False)
+            self.assertEqual(target, pdir)
+            self.assertTrue((self.pkg / "portable.txt").is_file())
+
+            # Wizard save_settings + set_storage with migration
+            reqs = "\n".join([
+                json.dumps({"cmd": "save_settings", "id": 1, "settings": {"resScale": "1.5", "button_prompts": "playstation"}}),
+                json.dumps({"cmd": "set_storage", "id": 2, "portable": False, "migrate": True, "replace": False}),
+            ]) + "\n"
+            events = []
+            with patch("sys.stdin", io.StringIO(reqs)):
+                self.assertEqual(wizard(self.pkg, pdir, events.append, storage_locked=False), 0)
+            self.assertEqual(events[0]["event"], "hello")
+            self.assertTrue(events[0]["portable"])
+            self.assertEqual(events[1]["cmd"], "save_settings")
+            self.assertTrue(events[1]["ok"])
+            self.assertEqual(events[1]["settings"]["resScale"], "1.5")
+            self.assertEqual(events[1]["settings"]["button_prompts"], "playstation")
+            self.assertEqual(events[2]["cmd"], "set_storage")
+            self.assertTrue(events[2]["ok"])
+            self.assertFalse(events[2]["portable"])
+            self.assertFalse((self.pkg / "portable.txt").exists())
+            self.assertTrue((self.appdata / "save/slot.sav").is_file())
+            self.assertTrue((self.appdata / "bin/portable.txt").is_file())
+            self.assertEqual(read_initial_settings(self.appdata)["button_prompts"], "playstation")
+
+            # Existing destination triggers problem=exists until replace=True
+            (pdir / "install.json").parent.mkdir(parents=True, exist_ok=True)
+            (pdir / "install.json").write_text(json.dumps({"version": "old"}))
+            reqs2 = "\n".join([
+                json.dumps({"cmd": "set_storage", "id": 1, "portable": True, "migrate": True, "replace": False}),
+                json.dumps({"cmd": "set_storage", "id": 2, "portable": True, "migrate": True, "replace": True}),
+            ]) + "\n"
+            events2 = []
+            with patch("sys.stdin", io.StringIO(reqs2)):
+                self.assertEqual(wizard(self.pkg, self.appdata, events2.append, storage_locked=False), 0)
+            self.assertFalse(events2[1]["ok"])
+            self.assertEqual(events2[1]["problem"], "exists")
+            self.assertTrue(events2[2]["ok"])
+            self.assertTrue(events2[2]["portable"])
+            self.assertTrue(list(self.pkg.glob("data-pmcs-backup-*")))
+
+            # storage_locked refuses set_storage
+            events3 = []
+            with patch("sys.stdin", io.StringIO(json.dumps({"cmd": "set_storage", "id": 1, "portable": False}) + "\n")):
+                self.assertEqual(wizard(self.pkg, pdir, events3.append, storage_locked=True), 0)
+            self.assertFalse(events3[1]["ok"])
+            self.assertIn("managed by the launcher", events3[1]["message"])
+
+    def test_build_game_without_pkg_portable_txt(self):
+        # AppData mode removes pkg/portable.txt; build_game must still stage bin/portable.txt
+        from pmcs_setup import build_game
+        self.assertFalse((self.pkg / "portable.txt").exists())
+        (self.pkg / "SDL3.dll").write_bytes(b"sdl")
+        (self.pkg / "sdk/runtime").mkdir(parents=True)
+        (self.pkg / "sdk/runtime/libusb-1.0.dll").write_bytes(b"usb")
+        (self.pkg / "runtime/assets/sci").mkdir(parents=True)
+        (self.pkg / "runtime/assets/sci/language.txt").write_text("en", encoding="utf-8")
+        (self.pkg / "tools").mkdir()
+        (self.pkg / "tools/build_pmcs.py").write_text("# stub\n", encoding="utf-8")
+
+        data = self.root / "data"
+        data.mkdir()
+        work = self.root / "work"
+        work.mkdir()
+        (work / "bin").mkdir()
+        (work / EXE).write_bytes(b"built")
+
+        class _FakeProc:
+            def __init__(self):
+                self.stdout = io.StringIO("PMCS_LINK\n")
+                self.returncode = 0
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+
+        class _FakeResult:
+            returncode = 0
+            stdout = json.dumps({"version": "v0.2.2-beta"}).encode()
+
+        with patch("pmcs_setup.subprocess.Popen", return_value=_FakeProc()), \
+             patch("pmcs_setup.subprocess.run", return_value=_FakeResult()):
+            stage = build_game(self.pkg, data, data / "game", {"version": "v0.2.2-beta"}, lambda e: None, self.root, work)
+        self.assertTrue((stage / "bin/portable.txt").is_file())
+
+
+class ShaderPrebuildIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.pkg = self.root / "pkg"
+        self.data = self.root / "data"
+        self.game = self.root / "game"
+        for d in (self.pkg / "sdk/pmcs/bin", self.pkg / "tools/installer", self.game / "code",
+                  self.game / "content/shaders", self.game / "meta"):
+            d.mkdir(parents=True)
+        self.digest = hashlib.sha256(b"fixture").hexdigest()
+        (self.pkg / "sdk/manifest.json").write_text(json.dumps({"version": "v0.2.2-beta"}))
+        (self.pkg / "sdk/pmcs/rpx.sha256").write_text(self.digest)
+        (self.pkg / "sdk/pmcs" / EXE).write_bytes(b"runtime")
+        (self.game / "code/main.rpx").write_bytes(b"fixture")
+        (self.game / "content/shaders/aa.bfsha.lz").write_bytes(b"dummy")
+        (self.game / "meta/meta.xml").write_text("<menu><title_id>000500001F600B00</title_id></menu>")
+
+    def test_no_template_skips_shader_step_cleanly(self):
+        events = []
+        result = install(self.pkg / "sdk/pmcs", self.data, self.game, "000500001F600B00",
+                         "v0.2.2-beta", digest=self.digest, emit=events.append, shader_pkg=self.pkg)
+        self.assertNotIn("shader_prebuild", result)
+        self.assertFalse((self.data / "user/shader-prebuild").exists())
+        plan = next(e for e in events if e["event"] == "plan")
+        self.assertNotIn("shaders", [s["id"] for s in plan["steps"]])
+
+        # prepare() fast path also stays clean without template
+        lines = []
+        self.assertEqual(prepare(self.pkg, self.data, str(self.game), say=lines.append), 0)
+        self.assertEqual(lines[-1], "progress 1 Already built")
+        self.assertFalse((self.data / "user/shader-prebuild").exists())
+
+    def test_template_present_runs_shader_step_and_is_nonfatal(self):
+        tpl = self.pkg / "tools/shadercache/template.bin"
+        tpl.parent.mkdir(parents=True)
+        tpl.write_bytes(b"WWHT0003-fixture")
+        events = []
+        with patch("shader_prebuild.prepare", return_value={"status": "ready"}) as prep_mock:
+            result = install(self.pkg / "sdk/pmcs", self.data, self.game, "000500001F600B00",
+                             "v0.2.2-beta", digest=self.digest, emit=events.append, shader_pkg=self.pkg)
+        self.assertEqual(result["shader_prebuild"]["status"], "ready")
+        plan = next(e for e in events if e["event"] == "plan")
+        self.assertIn("shaders", [s["id"] for s in plan["steps"]])
+        self.assertIn({"event": "step", "id": "shaders"}, events)
+        prep_mock.assert_called_once()
+        args, kwargs = prep_mock.call_args
+        self.assertEqual(args[3], (self.data / "user/shader-prebuild").resolve())
+        self.assertEqual(kwargs["renderers"], ["vulkan"])
+        launcher = json.loads((self.data / "user/shader-prebuild/launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(launcher["template"], str(tpl.resolve()))
+
+        # Failure in shader_prebuild.prepare is non-fatal
+        with patch("shader_prebuild.prepare", side_effect=RuntimeError("boom")):
+            result2 = install(self.pkg / "sdk/pmcs", self.data, self.game, "000500001F600B00",
+                              "v0.2.2-beta", digest=self.digest, emit=events.append, shader_pkg=self.pkg)
+        self.assertEqual(result2["shader_prebuild"]["status"], "failed")
+        self.assertIn("boom", result2["shader_prebuild"]["message"])
+        self.assertTrue((self.data / "install.json").is_file())
+
+    def test_wizard_forwards_skip_and_cancel(self):
+        tpl = self.pkg / "tools/shadercache/template.bin"
+        tpl.parent.mkdir(parents=True)
+        tpl.write_bytes(b"WWHT0003-fixture")
+        cancel_file = self.root / "cancel.flag"
+        req = json.dumps({
+            "cmd": "install",
+            "id": 1,
+            "path": str(self.game),
+            "skip_shader_prebuild": True,
+            "shader_prebuild_cancel": str(cancel_file),
+        }) + "\n"
+        events = []
+        with patch("sys.stdin", io.StringIO(req)), \
+             patch("pmcs_setup.install", return_value={"ok": True}) as inst_mock:
+            self.assertEqual(wizard(self.pkg, self.data, events.append), 0)
+        _, kwargs = inst_mock.call_args
+        self.assertTrue(kwargs["skip_shader_prebuild"])
+        self.assertEqual(kwargs["shader_prebuild_cancel"], str(cancel_file))
+        self.assertEqual(kwargs["shader_pkg"], self.pkg)
+
+    def test_launcher_json_written_when_shaderprep_exists_without_template(self):
+        (self.pkg / "tools/shaderprep.py").write_text("# stub\n", encoding="utf-8")
+        result = install(self.pkg / "sdk/pmcs", self.data, self.game, "000500001F600B00",
+                         "v0.2.2-beta", digest=self.digest, shader_pkg=self.pkg)
+        self.assertNotIn("shader_prebuild", result)
+        launcher_path = self.data / "user/shader-prebuild/launcher.json"
+        self.assertTrue(launcher_path.is_file())
+        launcher = json.loads(launcher_path.read_text(encoding="utf-8"))
+        self.assertEqual(launcher["package"], str(self.pkg.resolve()))
+        self.assertEqual(launcher["template"], "")
 
 
 if __name__ == "__main__":

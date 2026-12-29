@@ -23,6 +23,7 @@
 
 #include "console_language.h"
 #include "pmcs_addrs.h"
+#include "pmcs_controls.h"
 #include "pmcs_pacing.h"
 #include "runtime.h"
 #ifdef PMCS_CNFE01
@@ -670,6 +671,7 @@ extern "C" void pmcs_qol_spin_prices(Cpu* c) {
 
 extern "C" void pmcs_qol_spin_runs(Cpu* c) {
     const uint32_t s = c->r[29];
+    pmcs::battle_spin_tick(s);
     if (!ok(s, spin::kSpinButtons + 4) || !ld8(s + spin::kButtonsReady)) return;
     const bool free = pmcs::qol::cheatFreeSpin.load(std::memory_order_relaxed);
     const unsigned ep = state_epoch();

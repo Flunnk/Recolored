@@ -730,7 +730,7 @@ int main(int argc, char** argv) {
         gfx::gamepad_backdrop::load_options();
         gfx::auto_pip_options::load_options();  // Display > GamePad screen > Song list while conducting (#694)
 #ifdef PMCS_CNFP01
-        constexpr auto defaultCompile = "all";
+        constexpr auto defaultCompile = "fast";
 #else
         constexpr auto defaultCompile = "0";
 #endif
@@ -924,13 +924,7 @@ int main(int argc, char** argv) {
 #endif
     if (warm_shaders) shaderprebuild::bind_setup_live_caches();
     if (!warm_shaders && !pending_shader_warm && !own_shader_caches) {
-#ifdef PMCS_CNFP01
-        // CNFP01 uses its own live Vulkan recipes. The WWHD setup manifest
-        // describes different guest shaders and cannot prepare this game.
-        shaderprebuild::bind_live_caches();
-#else
         shaderprebuild::activate(config::game_dir, shader_renderer);
-#endif
     }
     render::init();
     if (warm_shaders && render::active() != render::requested()) {

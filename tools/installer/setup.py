@@ -4507,7 +4507,7 @@ def resolve_disc_keys(image, req, info_reader=None, file_reader=None):
 
 
 def gui_main(args):
-    from pmcs_setup import wizard
+    from pmcs_setup import default_data_dir, wizard
     global GUI
     GUI = Protocol()
 
@@ -4517,7 +4517,10 @@ def gui_main(args):
         except SetupError as error:
             raise ValueError(str(error).replace("Wind Waker HD", "Recolored")) from error
 
-    return wizard(PKG, args.data_dir or os.path.join(PKG, "data-pmcs"), GUI.emit, compiler)
+    explicit_data = args.data_dir or os.environ.get("RECOMPLAUNCHER_DATA", "").strip()
+    storage_locked = bool(explicit_data)
+    data = explicit_data or str(default_data_dir(PKG))
+    return wizard(PKG, data, GUI.emit, compiler, storage_locked=storage_locked)
 
 
 if __name__ == "__main__":

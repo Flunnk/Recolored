@@ -735,3 +735,311 @@ class Sealed(unittest.TestCase):
             self.game(d)
             self.assertEqual(prep.game_bytes_found([b'clean' * 10, bytes(64)], d), 0)
             self.assertGreater(prep.game_bytes_found([b'xx' + program[5:30] + b'yy'], d), 0)
+
+
+def _pm4_set_context(reg_addr, values):
+    cnt = len(values)  # IT_SET_CONTEXT_REG: count field = (1 + len(values)) - 1 = len(values)
+    hdr = (3 << 30) | (cnt << 16) | (0x69 << 8)
+    return struct.pack('>%dI' % (2 + len(values)), hdr, reg_addr - 0xA000, *values)
+
+
+def _build_synthetic_pmcs_lz11(raw):
+    """Wrap raw bytes in Color Splash's 16-byte LZ11 header using literal blocks + one backref/RLE."""
+    sz = len(raw)
+    header = struct.pack('<II', sz, sz) + bytes([0x13, sz & 0xFF, (sz >> 8) & 0xFF, (sz >> 16) & 0xFF])
+    header += bytes([0x11, sz & 0xFF, (sz >> 8) & 0xFF, (sz >> 16) & 0xFF])
+    out = bytearray(header)
+    # Encode with 8 literals per flag byte for simplicity.
+    for i in range(0, len(raw), 8):
+        out.append(0x00)
+        out.extend(raw[i:i + 8])
+    return bytes(out)
+
+
+def _build_synthetic_pmcs_lz11_backrefs(raw):
+    """Emit a PMCS LZ11 stream exercising 2-byte, 3-byte, 4-byte, and overlapping RLE backrefs."""
+    sz = len(raw)
+    header = struct.pack('<II', sz, sz) + bytes([0x13, sz & 0xFF, (sz >> 8) & 0xFF, (sz >> 16) & 0xFF])
+    header += bytes([0x11, sz & 0xFF, (sz >> 8) & 0xFF, (sz >> 16) & 0xFF])
+    out = bytearray(header)
+    i = 0
+    while i < sz:
+        flags = 0
+        chunk = bytearray()
+        for bit in range(7, -1, -1):
+            if i >= sz:
+                break
+            # Check for repeating byte run (RLE overlap, disp=1)
+            run = 1
+            while i > 0 and i + run < sz and raw[i + run] == raw[i - 1] and run < 0x120:
+                run += 1
+            if i > 0 and run >= 3 and raw[i] == raw[i - 1]:
+                flags |= 1 << bit
+                if run >= 0x111:
+                    val = run - 0x111
+                    disp = 0
+                    chunk.extend([0x10 | (val >> 12), (val >> 4) & 0xFF, ((val & 0xF) << 4) | (disp >> 8), disp & 0xFF])
+                elif run >= 0x11:
+                    val = run - 0x11
+                    disp = 0
+                    chunk.extend([(val >> 4) & 0x0F, ((val & 0xF) << 4) | (disp >> 8), disp & 0xFF])
+                else:
+                    disp = 0
+                    chunk.extend([((run - 1) << 4) | (disp >> 8), disp & 0xFF])
+                i += run
+            else:
+                chunk.append(raw[i])
+                i += 1
+        out.append(flags)
+        out.extend(chunk)
+    return bytes(out)
+
+
+def _build_synthetic_fsha(vs_code, vs_pm4, ps_code, ps_pm4):
+    """Build a minimal big-endian FSHA v3.5.0.4 containing 1 model and 1 program (VS + PS)."""
+    buf = bytearray(0x200 + len(vs_code) + len(vs_pm4) + len(ps_code) + len(ps_pm4) + 0x40)
+    buf[0:4] = b'FSHA'
+    struct.pack_into('>IHHI', buf, 4, 0x03050004, 0xFEFF, 0x0010, len(buf))
+    dic_off = 0x40
+    model_off = 0x70
+    prog_off = 0xD0
+    vs_hdr = 0x130
+    ps_hdr = 0x160
+    struct.pack_into('>i', buf, 0x2C, dic_off - 0x2C)
+    # ResDic with 1 entry (root + entry 1)
+    struct.pack_into('>II', buf, dic_off, 0x28, 1)
+    entry1 = dic_off + 8 + 16
+    struct.pack_into('>i', buf, entry1 + 12, model_off - (entry1 + 12))
+    # ResShaderModel
+    struct.pack_into('>H', buf, model_off + 0x06, 1)
+    struct.pack_into('>i', buf, model_off + 0x58, prog_off - (model_off + 0x58))
+    # ResShaderProgram
+    struct.pack_into('>i', buf, prog_off + 0x34, vs_hdr - (prog_off + 0x34))
+    struct.pack_into('>i', buf, prog_off + 0x40, ps_hdr - (prog_off + 0x40))
+    # Binary payloads
+    at = 0x1A0
+    vs_code_off = at; buf[at:at + len(vs_code)] = vs_code; at += len(vs_code)
+    vs_pm4_off = at; buf[at:at + len(vs_pm4)] = vs_pm4; at += len(vs_pm4)
+    ps_code_off = at; buf[at:at + len(ps_code)] = ps_code; at += len(ps_code)
+    ps_pm4_off = at; buf[at:at + len(ps_pm4)] = ps_pm4; at += len(ps_pm4)
+    # ResBinaryShader headers
+    struct.pack_into('>II', buf, vs_hdr + 0x08, len(vs_code), len(vs_pm4))
+    struct.pack_into('>ii', buf, vs_hdr + 0x10, vs_code_off - (vs_hdr + 0x10), vs_pm4_off - (vs_hdr + 0x14))
+    struct.pack_into('>II', buf, ps_hdr + 0x08, len(ps_code), len(ps_pm4))
+    struct.pack_into('>ii', buf, ps_hdr + 0x10, ps_code_off - (ps_hdr + 0x10), ps_pm4_off - (ps_hdr + 0x14))
+    return bytes(buf[:at])
+
+
+class BfshaLzTests(unittest.TestCase):
+    def test_lz11_roundtrip_and_bounds(self):
+        payload = b'ABCD' + b'X' * 0x120 + b'Y' * 0x20 + b'Z' * 6 + b'end!'
+        compressed = _build_synthetic_pmcs_lz11_backrefs(payload)
+        self.assertEqual(prep.lz11_pmcs(compressed), payload)
+        with self.assertRaises(ValueError):
+            prep.lz11_pmcs(b'not lz11')
+        # Truncated payload
+        with self.assertRaises(ValueError):
+            prep.lz11_pmcs(compressed[:20])
+        # Invalid backreference distance
+        bad = bytearray(struct.pack('<II', 4, 4) + bytes([0x13, 4, 0, 0, 0x11, 4, 0, 0]))
+        bad.extend([0x80, 0x20, 0x05])  # backref at len(out)==0
+        with self.assertRaises(ValueError):
+            prep.lz11_pmcs(bytes(bad))
+
+    def test_bfsha_scan_own_block_and_archive_filtering(self):
+        vs_code = b'VS_CODE_' * 4
+        ps_code = b'PS_CODE_' * 4
+        vs_pm4 = (
+            _pm4_set_context(0xA21A, [0x103])
+            + _pm4_set_context(0xA2A1, [0])
+            + _pm4_set_context(0xA1B1, [1])
+            + _pm4_set_context(0xA207, [2])
+            + _pm4_set_context(0xA185, [0x0100])
+            + _pm4_set_context(0xA0E0, [0x10, 0x11])
+            + struct.pack('>II', (3 << 30) | (0x6C << 8), 0x1234)  # IT_SET_LOOP_CONST skipped
+            + struct.pack('>II', (3 << 30) | (0x46 << 8), 0x3C400000)  # IT_EVENT_WRITE skipped
+        )
+        ps_pm4 = (
+            _pm4_set_context(0xA214, [0x06])
+            + _pm4_set_context(0xA215, [0x02])
+            + _pm4_set_context(0xA1B3, [0x14000001, 0])
+            + _pm4_set_context(0xA191, [0x100])
+            + _pm4_set_context(0xA08F, [0x0F])
+            + _pm4_set_context(0xA1E8, [0x01])
+            + _pm4_set_context(0xA203, [0x210])
+            + _pm4_set_context(0xA1B6, [0])
+        )
+        fsha = _build_synthetic_fsha(vs_code, vs_pm4, ps_code, ps_pm4)
+        lz = _build_synthetic_pmcs_lz11(fsha)
+        with tempfile.TemporaryDirectory() as d:
+            shaders_dir = pathlib.Path(d) / 'shaders'
+            shaders_dir.mkdir()
+            (shaders_dir / 'basic.bfsha.lz').write_bytes(lz)
+            (shaders_dir / 'raw.bfsha').write_bytes(fsha)
+            (shaders_dir / 'ignored.bfres.lz').write_bytes(lz)
+            files = [os.path.basename(p) for p in prep.archive_files(d)]
+            self.assertEqual(files, ['basic.bfsha.lz', 'raw.bfsha'])
+            found = prep.game_shaders(d)
+            self.assertIn((prep.VS, vs_code), found)
+            self.assertIn((prep.PS, ps_code), found)
+            vs_w, _ = found[(prep.VS, vs_code)]
+            ps_w, _ = found[(prep.PS, ps_code)]
+            vs_blk = prep.own_block(True, vs_w)
+            ps_blk = prep.own_block(False, ps_w)
+            self.assertEqual(vs_blk[prep.mmSQ_PGM_RESOURCES_VS], 0x103)
+            self.assertEqual(vs_blk[prep.mmSPI_VS_OUT_CONFIG], 1)
+            self.assertEqual(vs_blk[prep.mmPA_CL_VS_OUT_CNTL], 2)
+            self.assertEqual(vs_blk[prep.mmSPI_VS_OUT_ID_0], 0x0100)
+            self.assertEqual(vs_blk[prep.mmSQ_VTX_SEMANTIC_CLEAR], 0xFFFFFFFF)
+            self.assertEqual(vs_blk[prep.mmSQ_VTX_SEMANTIC_0], 0x10)
+            self.assertEqual(vs_blk[prep.mmSQ_VTX_SEMANTIC_0 + 1], 0x11)
+            self.assertEqual(ps_blk[prep.mmSQ_PGM_RESOURCES_PS], 0x06)
+            self.assertEqual(ps_blk[prep.mmSPI_PS_IN_CONTROL_0], 0x14000001)
+            self.assertEqual(ps_blk[prep.mmSPI_PS_INPUT_CNTL_0], 0x100)
+            self.assertEqual(ps_blk[prep.mmCB_SHADER_MASK], 0x0F)
+            self.assertEqual(ps_blk[prep.mmCB_SHADER_CONTROL], 0x01)
+            self.assertEqual(ps_blk[prep.mmDB_SHADER_CONTROL], 0x210)
+            # Verify cmd_build assembles a headstart record from .bfsha.lz + WWHT0003 template
+            tpl_path = os.path.join(d, 'tpl.bin')
+            out_path = os.path.join(d, 'headstart.bin')
+            state = {
+                'hash': prep.prog_hash(vs_code),
+                'vertex': 1,
+                'fetch': None,
+                'registers': [[a, v] for a, v in sorted(vs_blk.items())],
+            }
+            prep.write_template({'version': 3, 'states': [state], 'pipelines': []}, tpl_path)
+            prep.cmd_build(d, out_path, tpl_path, 0, with_pipelines=False)
+            recs = list(prep.read_records(out_path))
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0][0], prep.REC_SHADER)
+            vtx, code, _, _ = prep.parse_shader_record(recs[0][1])
+            self.assertEqual((vtx, code), (1, vs_code))
+
+    def test_pmcs_seal_key_files(self):
+        plain = fmt.encode({'version': 3, 'states': [], 'pipelines': [vulkan()]})
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            for d, salt in ((a, b''), (b, b'other')):
+                for rel in fmt.PMCS_SEAL_KEY_FILES:
+                    path = os.path.join(d, 'content', *rel.split('/'))
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    pathlib.Path(path).write_bytes(b'pmcs archive ' + rel.encode() + salt)
+            self.assertEqual(fmt.seal_key_files(a), fmt.PMCS_SEAL_KEY_FILES)
+            key = fmt.game_key(a)
+            sealed = fmt.seal(plain, key)
+            self.assertEqual(fmt.open_sealed(sealed, key), plain)
+            with self.assertRaises(ValueError):
+                fmt.open_sealed(sealed, fmt.game_key(b))
+            with patch.object(prep, 'game_shaders', return_value={}):
+                self.assertEqual(prep.game_bytes_found([b'clean' * 10], a), 0)
+
+
+def _gfx2_block(btype, data):
+    return b'BLK{' + struct.pack('>7I', 0x20, 7, 1, btype, len(data), 0, 0) + data
+
+
+def _build_synthetic_gsh(vs_regs, vs_code, ps_regs, ps_code):
+    hdr = b'Gfx2' + struct.pack('>7I', 0x20, 7, 1, 2, 0, 0, 0)
+    vs_hdr = struct.pack('>52I', *vs_regs) + struct.pack('>III', len(vs_code), 0, 0)
+    ps_hdr = struct.pack('>41I', *ps_regs) + struct.pack('>III', len(ps_code), 0, 0)
+    return (
+        hdr
+        + _gfx2_block(3, vs_hdr)
+        + _gfx2_block(5, vs_code)
+        + _gfx2_block(6, ps_hdr)
+        + _gfx2_block(7, ps_code)
+        + _gfx2_block(1, b'')
+    )
+
+
+def _build_synthetic_rpx(vs_regs, vs_code, ps_regs, ps_code):
+    # Minimal big-endian 32-bit ELF with 1 rodata section (0x10000100) and 1 data section (0x10002000)
+    ro_addr = 0x10000100
+    data_addr = 0x10002000
+    ro = bytearray(0x400)
+    ro[0x00:len(vs_code)] = vs_code
+    ro[0x100:0x100 + len(ps_code)] = ps_code
+    vs_ptr = ro_addr
+    ps_ptr = ro_addr + 0x100
+    data = bytearray(0x400)
+    vs_struct = struct.pack('>52I', *vs_regs) + struct.pack('>III', len(vs_code), vs_ptr, 0)
+    ps_struct = struct.pack('>41I', *ps_regs) + struct.pack('>III', len(ps_code), ps_ptr, 0)
+    data[0x00:len(vs_struct)] = vs_struct
+    data[0x140:0x140 + len(ps_struct)] = ps_struct
+
+    ehdr_size = 0x34
+    shentsz = 40
+    shnum = 3
+    ro_off = ehdr_size
+    data_off = ro_off + len(ro)
+    shoff = data_off + len(data)
+    ehdr = bytearray(ehdr_size)
+    ehdr[0:7] = b'\x7fELF\x01\x02\x01'
+    struct.pack_into('>I', ehdr, 0x20, shoff)
+    struct.pack_into('>HH', ehdr, 0x2E, shentsz, shnum)
+    sh0 = b'\0' * 40
+    sh1 = struct.pack('>10I', 0, 1, 2, ro_addr, ro_off, len(ro), 0, 0, 256, 0)  # SHF_ALLOC
+    sh2 = struct.pack('>10I', 0, 1, 3, data_addr, data_off, len(data), 0, 0, 4, 0)  # SHF_ALLOC|SHF_WRITE
+    return bytes(ehdr) + bytes(ro) + bytes(data) + sh0 + sh1 + sh2
+
+
+class GshAndRpxTests(unittest.TestCase):
+    def test_ptcl_lz_gfx2_extraction(self):
+        vs_regs = [0] * 52
+        vs_regs[0] = 0x103; vs_regs[3] = 1; vs_regs[4] = 0x100
+        ps_regs = [0] * 41
+        ps_regs[0] = 0x06; ps_regs[1] = 0x02; ps_regs[2] = 0x14000001; ps_regs[37] = 0x0F
+        vs_code = b'PTCL_VS_' * 8
+        ps_code = b'PTCL_PS_' * 8
+        gsh = _build_synthetic_gsh(vs_regs, vs_code, ps_regs, ps_code)
+        ptcl_lz = _build_synthetic_pmcs_lz11(b'EFTF' + b'\0' * 12 + gsh)
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / 'fx.ptcl.lz'
+            p.write_bytes(ptcl_lz)
+            self.assertEqual([os.path.basename(x) for x in prep.archive_files(d)], ['fx.ptcl.lz'])
+            found = prep.game_shaders(d)
+            self.assertIn((prep.VS, vs_code), found)
+            self.assertIn((prep.PS, ps_code), found)
+            self.assertEqual(found[(prep.VS, vs_code)][0][0], 0x103)
+            self.assertEqual(found[(prep.PS, ps_code)][0][37], 0x0F)
+
+    def test_rpx_static_gx2_shader_extraction(self):
+        vs_regs = [0] * 52
+        vs_regs[0] = 0x02; vs_regs[3] = 1; vs_regs[4] = 0xFFFFFF00; vs_regs[16] = 1
+        ps_regs = [0] * 41
+        ps_regs[0] = 0x01; ps_regs[1] = 0x02; ps_regs[2] = 0x14000001; ps_regs[4] = 1; ps_regs[5] = 0x100; ps_regs[37] = 0x0F
+        vs_code = b'RPX_VS__' * 10
+        ps_code = b'RPX_PS__' * 8
+        rpx_bytes = _build_synthetic_rpx(vs_regs, vs_code, ps_regs, ps_code)
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / 'main.rpx'
+            p.write_bytes(rpx_bytes)
+            self.assertEqual([os.path.basename(x) for x in prep.archive_files(d)], ['main.rpx'])
+            found = prep.game_shaders(d)
+            self.assertIn((prep.VS, vs_code), found)
+            self.assertIn((prep.PS, ps_code), found)
+            self.assertEqual(found[(prep.VS, vs_code)][0][0], 0x02)
+            self.assertEqual(found[(prep.PS, ps_code)][0][2], 0x14000001)
+            # Non-ELF .rpx yields nothing cleanly
+            self.assertEqual(list(prep.rpx_shaders(b'not an elf file')), [])
+
+    def test_cache_files_in_and_export_include_vk_states_bin(self):
+        with tempfile.TemporaryDirectory() as d:
+            live = pathlib.Path(d)
+            ps_code = b'AUTO_STATE_PS_' * 4
+            states_bin = live / 'vk-states.bin'
+            with states_bin.open('wb') as f:
+                prep.write_record(f, prep.REC_SHADER, prep.shader_record(0, ps_code, b'', [(0xA214, 6), (0xC000, 0x9999)]))
+            recipes_bin = live / 'vk-0123456789ab.bin.recipes'
+            recipes_bin.write_bytes(vulkan_db([vulkan_local(vulkan())]))
+            (live / 'vk-0123456789ab.bin').write_bytes(b'driver cache bytes')
+            found = [os.path.basename(p) for p in prep.cache_files_in(d)]
+            self.assertEqual(found, ['vk-states.bin', 'vk-0123456789ab.bin.recipes'])
+            out = live / 'recolored-shaders.bin'
+            self.assertEqual(prep.cmd_export(str(out), str(live)), 0)
+            doc = fmt.decode(out.read_bytes())
+            self.assertEqual(len(doc['states']), 1)
+            self.assertEqual(len(doc['pipelines']), 1)
+            # ALU constant bank 0xC000 must be stripped
+            self.assertEqual(doc['states'][0]['registers'], [[0xA214, 6]])
+

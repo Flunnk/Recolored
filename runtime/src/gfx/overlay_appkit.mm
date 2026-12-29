@@ -64,6 +64,35 @@ void choose_file(const char* title, const char* extension, bool folder, std::fun
         }];
     });
 }
+void save_file(const char* title, const char* filter_name, const char* extension,
+               const char* default_location, std::function<void(std::string)> chosen) {
+    (void)filter_name;
+    NSString* t = [NSString stringWithUTF8String:title ? title : ""];
+    NSString* ext = extension && *extension ? [NSString stringWithUTF8String:extension] : nil;
+    NSString* def = default_location && *default_location ? [NSString stringWithUTF8String:default_location] : nil;
+    post([t, ext, def, chosen] {
+        NSSavePanel* panel = [NSSavePanel savePanel];
+        panel.title = t;
+        panel.canCreateDirectories = YES;
+        if (ext) {
+            UTType* type = [UTType typeWithFilenameExtension:ext];
+            if (type) panel.allowedContentTypes = @[type];
+        }
+        if (def) {
+            NSURL* url = [NSURL fileURLWithPath:def];
+            if ([def hasSuffix:@"/"]) {
+                panel.directoryURL = url;
+            } else {
+                panel.directoryURL = [url URLByDeletingLastPathComponent];
+                panel.nameFieldStringValue = [url lastPathComponent];
+            }
+        }
+        [panel beginWithCompletionHandler:^(NSModalResponse result) {
+            if (result == NSModalResponseOK && panel.URL)
+                chosen(std::string(panel.URL.path.UTF8String));
+        }];
+    });
+}
 void choose_mod_source(bool folder, std::function<void(std::string)> chosen) {
     post([folder, chosen] {
         NSOpenPanel* panel = [NSOpenPanel openPanel];
@@ -143,6 +172,10 @@ void set_clipboard(const std::string& text) {
 bool can_open_folder() { return true; }
 void open_folder(const std::string& path) {
     [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()] isDirectory:YES]];
+}
+void open_url(const std::string& url) {
+    NSURL* target = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+    if (target) [[NSWorkspace sharedWorkspace] openURL:target];
 }
 void run_posted() {}
 void load_saved_options() {}

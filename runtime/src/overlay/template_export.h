@@ -9,6 +9,10 @@
 #include "../platform/host.h"
 #include "../platform/process.h"
 #include "../screenshot.h"
+#ifdef WWHD_HAS_VULKAN
+#include "../gfx/vulkan/headstart.h"
+#include "../gfx/vulkan/pipeline_worker.h"
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -22,7 +26,7 @@
 namespace template_export {
 namespace fs = std::filesystem;
 
-struct Status { bool running = false; std::string line; };
+struct Status { bool running = false; bool ok = false; std::string line; std::string outputPath; };
 
 // (python command, shaderprep.py): setup's guest-sdk.json names its Python and the release's
 // tools/installer/setup.py; otherwise the release folder above the game's data folder, or the source
@@ -41,6 +45,23 @@ inline bool locate(std::vector<std::string>& python, fs::path& script) {
         }
         return true;
     };
+    try {
+        const fs::path launcher = shaderprebuild::root() / "launcher.json";
+        if (fs::is_regular_file(launcher) && fs::file_size(launcher) < 1024 * 1024) {
+            std::ifstream input(launcher);
+            std::string text{std::istreambuf_iterator<char>(input), {}};
+            auto json = mods::json::parse(text);
+            const auto pkgStr = json.get("package").string();
+            const auto pyStr = json.get("python").string();
+            if (!pkgStr.empty()) {
+                const fs::path pkg = fs::u8path(pkgStr);
+                if (!pyStr.empty() && fs::is_regular_file(fs::u8path(pyStr)))
+                    python = {pyStr};
+                if (with_python(pkg / "tools")) return true;
+                python.clear();
+            }
+        }
+    } catch (...) { python.clear(); }
     try {
         const char* config = std::getenv("WWHD_GUEST_BUILD_CONFIG");
         if (config && fs::is_regular_file(config) && fs::file_size(config) < 1024 * 1024) {
@@ -80,11 +101,17 @@ inline void start() {
     {
         std::lock_guard lock(mutex());
         if (state().running) return;
-        state() = {true, "Exporting the shader template..."};
+        state() = {true, false, "Exporting the shader template...", {}};
     }
     std::thread([] {
         std::string line;
+        std::string outPath;
+        bool ok = false;
         try {
+#ifdef WWHD_HAS_VULKAN
+            gfxvk::save_pipeline_recipes();
+            gfxvk::flush_live_shader_states();
+#endif
             std::vector<std::string> python;
             fs::path script;
             if (!locate(python, script)) {
@@ -92,7 +119,12 @@ inline void start() {
             } else {
                 const fs::path folder = fs::u8path(screenshot::dir());
                 fs::create_directories(folder);
+#ifdef PMCS_CNFP01
+                const auto out = folder / "recolored-shaders.bin";
+#else
                 const auto out = folder / "my-template.bin";
+#endif
+                outPath = out.string();
                 auto command = python;
                 command.insert(command.end(), {script.string(), "export", out.string(), "--from",
                                                (shaderprebuild::root() / "live").string()});
@@ -107,18 +139,25 @@ inline void start() {
                         done = std::sscanf(text.c_str(), "WWHD-EXPORT %lu %lu", &states, &pipelines) == 2;
                     else if (!text.empty()) last = text;
                 }
-                if (result.code == 0 && done)
+                if (result.code == 0 && done) {
+                    ok = true;
+#ifdef PMCS_CNFP01
+                    line = "Saved " + out.string() + " (" + std::to_string(states) + " states, " +
+                           std::to_string(pipelines) + " pipelines). Ready to share on GitHub so future builds precompile them.";
+#else
                     line = "Saved " + out.string() + " (" + std::to_string(states) + " states, " +
                            std::to_string(pipelines) + " pipelines). Attach it to issue #177.";
-                else
+#endif
+                } else {
                     line = "Export failed: " + (!result.error.empty() ? result.error : last.empty() ? std::string("no output") : last);
+                }
             }
         } catch (const std::exception& e) {
             line = std::string("Export failed: ") + e.what();
         }
         std::fprintf(stderr, "[shader template] %s\n", line.c_str());
         std::lock_guard lock(mutex());
-        state() = {false, line};
+        state() = {false, ok, line, outPath};
     }).detach();
 }
 }  // namespace template_export

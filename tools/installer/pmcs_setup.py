@@ -1,5 +1,6 @@
 """Loadiine and .wua validation and installation for the local PMCS Windows build."""
 import argparse
+import errno
 import filecmp
 import hashlib
 import json
@@ -26,6 +27,56 @@ TITLE_IDS = {"000500001F600B00", "000500001F600A00", "00050000101F6000", "000500
 EXE = "bin/recolored.exe"
 GAME = "game"
 GAME_DIRS = ("code", "content", "meta")
+PORTABLE_MARKER = "Keep saves, settings, shader caches, and game files in data-pmcs next to the launcher.\n"
+INI_SETTING_KEYS = (
+    "tvFullScreen",
+    "resScale",
+    "aspectMode",
+    "pmcsHdUi",
+    "pmcsFrameMode",
+    "pmcsNativeFps",
+    "backgroundShaders",
+)
+DEFAULT_SETTINGS = {
+    "tvFullScreen": "0",
+    "resScale": "1",
+    "aspectMode": "0",
+    "pmcsHdUi": "1",
+    "pmcsFrameMode": "0",
+    "pmcsNativeFps": "60",
+    "backgroundShaders": "fast",
+    "button_prompts": "auto",
+}
+VALID_PROMPTS = {"auto", "original", "xbox", "playstation", "gamecube", "keyboard", "nintendo"}
+
+
+class StorageExistsError(ValueError):
+    """Raised when migrating into a storage folder that already holds an installation."""
+
+
+def portable_dir(pkg):
+    return Path(pkg).resolve() / "data-pmcs"
+
+
+def appdata_dir():
+    if os.name == "nt":
+        root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
+        return Path(root) / "Recolored"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/Recolored"
+    xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")
+    return Path(xdg) / "Recolored"
+
+
+def is_portable(pkg):
+    return (Path(pkg) / "portable.txt").is_file()
+
+
+def default_data_dir(pkg):
+    env_data = os.environ.get("RECOMPLAUNCHER_DATA", "").strip()
+    if env_data:
+        return Path(env_data)
+    return portable_dir(pkg) if is_portable(pkg) else appdata_dir()
 
 
 def _parse_title_ids(xml_bytes, name):
@@ -131,16 +182,216 @@ def validate(path, digest):
     return root, tid
 
 
-def publish(dest, source=None, state=None):
+def publish(dest, source=None, state=None, text=None):
+    dest.parent.mkdir(parents=True, exist_ok=True)
     stage = dest.with_name(uuid.uuid4().hex + ".tmp")
     try:
         if source is not None:
             shutil.copyfile(source, stage)
+        elif text is not None:
+            stage.write_text(text, encoding="utf-8")
         else:
             stage.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
         stage.replace(dest)
     finally:
         stage.unlink(missing_ok=True)
+
+
+def read_initial_settings(data):
+    data = Path(data)
+    result = dict(DEFAULT_SETTINGS)
+    ini = data / "user/settings.ini"
+    try:
+        for line in ini.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            if key in INI_SETTING_KEYS:
+                result[key] = val.strip()
+    except OSError:
+        pass
+    controls = data / "user/controls.json"
+    try:
+        doc = json.loads(controls.read_text(encoding="utf-8"))
+        if isinstance(doc, dict):
+            opts = doc.get("options")
+            if isinstance(opts, dict):
+                prompt = opts.get("button_prompts")
+                if isinstance(prompt, str) and prompt in VALID_PROMPTS:
+                    result["button_prompts"] = prompt
+    except (OSError, ValueError):
+        pass
+    return result
+
+
+def write_initial_settings(data, values):
+    data = Path(data)
+    if not isinstance(values, dict):
+        raise ValueError("Invalid settings payload.")
+    user_dir = data / "user"
+    user_dir.mkdir(parents=True, exist_ok=True)
+
+    ini_updates = {}
+    for key in INI_SETTING_KEYS:
+        if key in values and values[key] is not None:
+            ini_updates[key] = str(values[key]).strip()
+    if ini_updates:
+        ini = user_dir / "settings.ini"
+        lines = []
+        seen = set()
+        if ini.is_file():
+            for raw in ini.read_text(encoding="utf-8", errors="replace").splitlines():
+                if raw and not raw.startswith("#") and "=" in raw:
+                    k, _ = raw.split("=", 1)
+                    if k in ini_updates:
+                        lines.append(f"{k}={ini_updates[k]}")
+                        seen.add(k)
+                        continue
+                lines.append(raw)
+        else:
+            lines.append("# Paper Mario: Color Splash Recompiled settings (settings overlay, Esc or F1)")
+        for key in INI_SETTING_KEYS:
+            if key in ini_updates and key not in seen:
+                lines.append(f"{key}={ini_updates[key]}")
+        publish(ini, text="\n".join(lines) + "\n")
+
+    if "button_prompts" in values and values["button_prompts"] is not None:
+        prompt = str(values["button_prompts"]).strip().lower()
+        if prompt not in VALID_PROMPTS:
+            raise ValueError(f"Unsupported button prompt style: {prompt}")
+        controls = user_dir / "controls.json"
+        if controls.is_file():
+            try:
+                doc = json.loads(controls.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                doc = None
+            if isinstance(doc, dict):
+                opts = doc.setdefault("options", {})
+                if not isinstance(opts, dict):
+                    opts = {}
+                    doc["options"] = opts
+                if prompt == "auto":
+                    opts.pop("button_prompts", None)
+                else:
+                    opts["button_prompts"] = prompt
+                publish(controls, state=doc)
+        elif prompt != "auto":
+            doc = {
+                "version": 2,
+                "shortcuts_version": 3,
+                "options": {
+                    "format": 2,
+                    "button_prompts": prompt,
+                },
+            }
+            publish(controls, state=doc)
+
+
+def _dir_size(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for name in files:
+            try:
+                total += (Path(root) / name).lstat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _same_volume(src, dst_parent):
+    if os.name == "nt":
+        return bool(src.drive) and src.drive.lower() == dst_parent.drive.lower()
+    try:
+        return src.stat().st_dev == dst_parent.stat().st_dev
+    except OSError:
+        return False
+
+
+def _ensure_pkg_writable(pkg):
+    probe = pkg / (".storage-write-test-" + uuid.uuid4().hex[:8])
+    try:
+        probe.write_text("ok\n", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+    except OSError as error:
+        raise ValueError(
+            f"Cannot update portable mode inside {pkg}: {error}. "
+            "Move Recolored to a writable folder first."
+        ) from error
+
+
+def switch_storage(pkg, cur_data, want_portable, *, migrate=False, replace=False):
+    pkg = Path(pkg).resolve()
+    cur_data = Path(cur_data).resolve()
+    target = (portable_dir(pkg) if want_portable else appdata_dir()).resolve()
+    marker = pkg / "portable.txt"
+    warning = ""
+
+    _ensure_pkg_writable(pkg)
+
+    if cur_data != target and migrate and cur_data.exists():
+        if target.is_relative_to(cur_data) or cur_data.is_relative_to(target):
+            raise ValueError("Source and destination storage folders must not be nested.")
+        if (target / "install.json").is_file() and not replace:
+            raise StorageExistsError(
+                f"The destination folder already contains an installation: {target}"
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        cross_volume = not _same_volume(cur_data, target.parent)
+        if cross_volume:
+            needed = _dir_size(cur_data)
+            free = shutil.disk_usage(target.parent).free
+            if free < needed:
+                raise ValueError(
+                    f"Not enough free space in {target.parent}. "
+                    f"Free at least {needed / 2**30:.2f} GiB and try again."
+                )
+
+        backup = None
+        if target.exists():
+            backup = target.parent / f"{target.name}-backup-{uuid.uuid4().hex[:8]}"
+            target.rename(backup)
+
+        try:
+            moved = False
+            if not cross_volume:
+                try:
+                    os.replace(cur_data, target)
+                    moved = True
+                except OSError as err:
+                    if getattr(err, "winerror", None) != 17 and err.errno != errno.EXDEV:
+                        raise
+            if not moved:
+                stage = target.parent / f".migrate-{uuid.uuid4().hex[:8]}"
+                try:
+                    shutil.copytree(cur_data, stage, symlinks=True)
+                    for rel in ("install.json", EXE):
+                        if (cur_data / rel).is_file() and not (stage / rel).is_file():
+                            raise ValueError(f"Migration verification failed: missing {rel}")
+                    stage.rename(target)
+                except Exception:
+                    shutil.rmtree(stage, ignore_errors=True)
+                    raise
+                try:
+                    shutil.rmtree(cur_data)
+                except OSError as err:
+                    warning = f"Files copied to {target}, but could not remove old folder {cur_data}: {err}"
+        except Exception:
+            if backup and backup.exists() and not target.exists():
+                backup.rename(target)
+            raise
+
+        if backup:
+            note = f"Previous destination backed up to {backup}"
+            warning = f"{warning} {note}".strip() if warning else note
+
+        if (target / "bin").is_dir() and not (target / "bin/portable.txt").is_file():
+            publish(target / "bin/portable.txt", text=PORTABLE_MARKER)
+
+    if want_portable:
+        publish(marker, text=PORTABLE_MARKER)
+    else:
+        marker.unlink(missing_ok=True)
+    return target, warning
 
 
 def game_files(root):
@@ -262,7 +513,87 @@ def remove_cached_compiler(data, name, used_bin=None):
     return True
 
 
-def install(package, data, game, title_id, version, *, digest=None, emit=None, manifest=None, compiler=None):
+def resolve_shader_template(pkg, explicit=None):
+    """Locate an optional shader template file without failing when absent."""
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    env = os.environ.get("WWHD_SHADER_TEMPLATE")
+    if env:
+        return Path(env).expanduser().resolve()
+    if pkg is not None:
+        return Path(pkg).resolve() / "tools/shadercache/template.bin"
+    return None
+
+
+def write_shader_launcher(cache_root, pkg, template=None):
+    """Write user/shader-prebuild/launcher.json so in-game export and setup can locate shaderprep.py."""
+    cache_root = Path(cache_root).resolve()
+    pkg = Path(pkg).resolve()
+    payload = {
+        "schema": 1,
+        "python": sys.executable,
+        "package": str(pkg),
+        "helper": str(pkg / "tools/installer/shader_prebuild.py"),
+        "template": str(Path(template).resolve()) if template is not None else "",
+    }
+    try:
+        cache_root.mkdir(parents=True, exist_ok=True)
+        publish(cache_root / "launcher.json", state=payload)
+    except OSError:
+        pass
+
+
+def prepare_shaders_nonfatal(game, template, executable, cache_root, pkg, *, emit=None, skip=False, cancel=None):
+    """Prepare Vulkan shader caches when a template is available; never abort setup on failure."""
+    try:
+        import shader_prebuild
+        cache_root = Path(cache_root).resolve()
+        pkg = Path(pkg).resolve()
+        template = Path(template).resolve()
+        try:
+            cache_root.mkdir(parents=True, exist_ok=True)
+            shader_prebuild.atomic_json(cache_root / "launcher.json", {
+                "schema": 1,
+                "python": sys.executable,
+                "package": str(pkg),
+                "helper": str(pkg / "tools/installer/shader_prebuild.py"),
+                "template": str(template),
+            })
+        except OSError as error:
+            if emit:
+                emit(dict(event="log", text=f"Shader preparation launcher unavailable: {error}"))
+        last_phase = [None]
+
+        def progress(text, fraction=None):
+            if not emit:
+                return
+            if fraction is None:
+                emit(dict(event="progress", done=0, total=0, detail=text))
+            else:
+                emit(dict(event="progress", done=int(round(1000 * fraction)), total=1000, detail=text))
+            phase = text.split(":", 1)[0]
+            if phase != last_phase[0]:
+                last_phase[0] = phase
+                emit(dict(event="log", text=text))
+
+        def log(line):
+            if emit and line:
+                emit(dict(event="log", text=str(line)))
+
+        return shader_prebuild.prepare(
+            game, template, executable, cache_root, pkg,
+            renderer="vulkan", renderers=["vulkan"],
+            progress=progress, log=log,
+            skip=skip, cancel=cancel,
+        )
+    except Exception as error:
+        if emit:
+            emit(dict(event="log", text=f"Shader preparation unavailable: {error}. The game can still run."))
+        return dict(status="failed", message=str(error))
+
+
+def install(package, data, game, title_id, version, *, digest=None, emit=None, manifest=None, compiler=None,
+            shader_pkg=None, shader_template=None, skip_shader_prebuild=False, shader_prebuild_cancel=None):
     """Prepare a complete private copy before switching the active installation.
 
     A release manifest requests a local build. A package alone installs a developer
@@ -287,6 +618,14 @@ def install(package, data, game, title_id, version, *, digest=None, emit=None, m
         steps.extend([("compiler", "Prepare LLVM-MinGW"), ("translate", "Translate main.rpx"),
                       ("compile", "Compile game code"), ("app", "Link and verify Recolored"),
                       ("cleanup", "Clean up build files")])
+    effective_pkg = Path(shader_pkg).resolve() if shader_pkg is not None else (
+        Path(package).resolve() if manifest and package is not None else None
+    )
+    tpl = resolve_shader_template(effective_pkg, shader_template)
+    has_template = bool(effective_pkg is not None and tpl is not None and tpl.is_file())
+    want_shaders = bool(has_template and not skip_shader_prebuild)
+    if want_shaders:
+        steps.append(("shaders", "Prepare shaders"))
     if emit:
         emit(dict(event="plan", steps=[dict(id=k, title=v) for k, v in steps]))
     warning = ""
@@ -348,8 +687,19 @@ def install(package, data, game, title_id, version, *, digest=None, emit=None, m
         warning += f" Some temporary files remain in {work}."
     if warning and emit:
         emit(dict(event="log", text=warning))
+    result = dict(state, exe=str(data / EXE), game_dir=str(dest), cleanup_warning=warning.strip())
+    if effective_pkg is not None and (effective_pkg / "tools/shaderprep.py").is_file():
+        write_shader_launcher(data / "user/shader-prebuild", effective_pkg, tpl if has_template else None)
+    if has_template and (data / EXE).is_file() and dest.is_dir():
+        if want_shaders and emit:
+            emit(dict(event="step", id="shaders"))
+        cancel_fn = (lambda: bool(shader_prebuild_cancel and Path(shader_prebuild_cancel).exists()))
+        result["shader_prebuild"] = prepare_shaders_nonfatal(
+            dest, tpl, data / EXE, data / "user/shader-prebuild", effective_pkg,
+            emit=emit, skip=skip_shader_prebuild, cancel=cancel_fn,
+        )
     # The GUI needs absolute paths for Play now. Only relative paths go on disk.
-    return dict(state, exe=str(data / EXE), game_dir=str(dest), cleanup_warning=warning.strip())
+    return result
 
 
 def build_game(pkg, data, game, manifest, emit, toolchain, work):
@@ -385,7 +735,11 @@ def build_game(pkg, data, game, manifest, emit, toolchain, work):
     # The launcher and the installed game use the same SDL build.
     shutil.copyfile(pkg / "SDL3.dll", stage / "bin/SDL3.dll")
     shutil.copyfile(pkg / "sdk/runtime/libusb-1.0.dll", stage / "bin/libusb-1.0.dll")
-    shutil.copyfile(pkg / "portable.txt", stage / "bin/portable.txt")
+    marker_src = pkg / "portable.txt"
+    if marker_src.is_file():
+        shutil.copyfile(marker_src, stage / "bin/portable.txt")
+    else:
+        (stage / "bin/portable.txt").write_text(PORTABLE_MARKER, encoding="utf-8")
     sci = Path("runtime/assets/sci/language.txt")
     (stage / sci).parent.mkdir(parents=True)
     shutil.copyfile(pkg / sci, stage / sci)
@@ -398,7 +752,7 @@ def build_game(pkg, data, game, manifest, emit, toolchain, work):
     return stage
 
 
-def wizard(pkg, data, emit, compiler=None):
+def wizard(pkg, data, emit, compiler=None, storage_locked=False):
     pkg, data = Path(pkg).resolve(), Path(data).resolve()
     package = pkg / "sdk/pmcs"
     try:
@@ -411,19 +765,39 @@ def wizard(pkg, data, emit, compiler=None):
     except (OSError, ValueError, KeyError) as error:
         emit(dict(event="fatal", message=str(error)))
         return 1
-    installed = None
-    try:
-        state = json.loads((data / "install.json").read_text(encoding="utf-8"))
-        game, tid = validate(data / state["game_dir"], digest)
-        if state.get("title_id") == tid and state["exe"] == EXE and (data / EXE).is_file():
-            installed = dict(state, exe=str(data / EXE), game_dir=str(game))
-    except (OSError, ValueError, KeyError, TypeError, ET.ParseError):
-        pass
-    emit(dict(event="hello", version=version, platform="windows", portable=True,
-              package=str(pkg), data_dir=str(data), installed=installed,
-              external_game=bool(installed and state["game_dir"] != GAME),
-              cached_compiler=bool(installed and portable_build and cached_compiler(data, manifest.get("toolchain"))),
-              game_files=bool(installed), game_dir=installed["game_dir"] if installed else ""))
+
+    def _wizard_state(cur_data):
+        cur_data = Path(cur_data).resolve()
+        inst = None
+        state_obj = None
+        try:
+            state_obj = json.loads((cur_data / "install.json").read_text(encoding="utf-8"))
+            game, tid = validate(cur_data / state_obj["game_dir"], digest)
+            if state_obj.get("title_id") == tid and state_obj["exe"] == EXE and (cur_data / EXE).is_file():
+                inst = dict(state_obj, exe=str(cur_data / EXE), game_dir=str(game))
+        except (OSError, ValueError, KeyError, TypeError, ET.ParseError):
+            pass
+        pdir = portable_dir(pkg)
+        adir = appdata_dir().resolve()
+        port_flag = is_portable(pkg) or cur_data == pdir
+        other = adir if port_flag else pdir
+        return dict(
+            portable=port_flag,
+            storage_locked=bool(storage_locked),
+            data_dir=str(cur_data),
+            portable_dir=str(pdir),
+            appdata_dir=str(adir),
+            other_has_install=(other / "install.json").is_file(),
+            installed=inst,
+            external_game=bool(inst and state_obj and state_obj["game_dir"] != GAME),
+            cached_compiler=bool(inst and portable_build and cached_compiler(cur_data, manifest.get("toolchain"))),
+            game_files=bool(inst),
+            game_dir=inst["game_dir"] if inst else "",
+            settings=read_initial_settings(cur_data),
+        ), inst
+
+    st, installed = _wizard_state(data)
+    emit(dict(event="hello", version=version, platform="windows", package=str(pkg), **st))
     for line in sys.stdin:
         req = json.loads(line)
         cmd = req.get("cmd")
@@ -431,6 +805,24 @@ def wizard(pkg, data, emit, compiler=None):
             break
         reply = dict(event="reply", cmd=cmd, id=req.get("id"), ok=True)
         try:
+            if cmd == "save_settings":
+                write_initial_settings(data, req.get("settings") or {})
+                reply.update(settings=read_initial_settings(data))
+                emit(reply)
+                continue
+            if cmd == "set_storage":
+                if storage_locked:
+                    raise ValueError("Storage location is managed by the launcher.")
+                want_portable = bool(req.get("portable"))
+                migrate = bool(req.get("migrate"))
+                replace = bool(req.get("replace"))
+                data, warning = switch_storage(pkg, data, want_portable, migrate=migrate, replace=replace)
+                st, installed = _wizard_state(data)
+                reply.update(st)
+                if warning:
+                    reply["warning"] = warning
+                emit(reply)
+                continue
             if cmd == "remove_toolchain":
                 if not installed or not portable_build or not remove_cached_compiler(data, manifest["toolchain"]):
                     raise ValueError("No installer-managed LLVM-MinGW compiler found.")
@@ -470,11 +862,19 @@ def wizard(pkg, data, emit, compiler=None):
                     raise ValueError("The game region changed. Choose the game folder to rebuild.")
                 build = portable_build and not migrate
                 source = None if migrate else (pkg if build else package)
-                installed = install(source, data, game, tid, version, digest=digest, emit=emit,
-                                    manifest=manifest if build else None, compiler=compiler)
-                reply.update(installed, data_dir=str(data))
+                installed = install(
+                    source, data, game, tid, version, digest=digest, emit=emit,
+                    manifest=manifest if build else None, compiler=compiler,
+                    shader_pkg=pkg,
+                    shader_template=req.get("shader_template"),
+                    skip_shader_prebuild=bool(req.get("skip_shader_prebuild", False)),
+                    shader_prebuild_cancel=req.get("shader_prebuild_cancel"),
+                )
+                reply.update(installed, data_dir=str(data), settings=read_initial_settings(data))
             else:
                 raise ValueError("Unsupported setup request.")
+        except StorageExistsError as error:
+            reply.update(ok=False, problem="exists", message=str(error))
         except (OSError, ValueError, ET.ParseError) as error:
             reply.update(ok=False, problem="invalid", message=str(error))
         emit(reply)
@@ -603,6 +1003,17 @@ def prepare(pkg, data, game_path=None, *, say=print, compiler=None):
         if (isinstance(current, dict) and current.get("version") == version and current.get("exe") == EXE
                 and current.get("game_dir") == GAME and current.get("title_id") == tid
                 and installed_exe.is_file() and _source_matches_installed(game, installed_rpx, use_wua, arc)):
+            tpl = resolve_shader_template(pkg)
+            if tpl is not None and tpl.is_file() and (pkg / "tools/installer/shader_prebuild.py").is_file():
+                def fast_emit(event):
+                    if event.get("event") == "progress":
+                        total = int(event.get("total", 0) or 0)
+                        frac = max(0.0, min(1.0, float(event.get("done", 0)) / total)) if total > 0 else 0.0
+                        detail = event.get("detail") or "Preparing shaders"
+                        progress(0.05 + 0.94 * frac, detail)
+                prepare_shaders_nonfatal(
+                    data / GAME, tpl, installed_exe, data / "user/shader-prebuild", pkg, emit=fast_emit
+                )
             say("progress 1 Already built")
             return 0
 
@@ -615,8 +1026,9 @@ def prepare(pkg, data, game_path=None, *, say=print, compiler=None):
             "compiler": (0.30, 0.45, "Preparing LLVM-MinGW compiler"),
             "translate": (0.45, 0.55, "Translating main.rpx"),
             "compile": (0.55, 0.90, "Compiling game code"),
-            "app": (0.90, 0.96, "Linking and verifying Recolored"),
-            "cleanup": (0.96, 0.99, "Cleaning up build files"),
+            "app": (0.90, 0.92, "Linking and verifying Recolored"),
+            "cleanup": (0.92, 0.95, "Cleaning up build files"),
+            "shaders": (0.95, 0.99, "Preparing shaders"),
         }
         active_step = ["extract" if use_wua else "copy"]
 
@@ -670,6 +1082,7 @@ def prepare(pkg, data, game_path=None, *, say=print, compiler=None):
             emit=emit,
             manifest=manifest if portable_build else None,
             compiler=compiler,
+            shader_pkg=pkg,
         )
         say("progress 1 Ready to play")
         return 0
@@ -694,8 +1107,7 @@ def _cli_main(argv=None):
         parser.print_help()
         return 2
     pkg = Path(__file__).resolve().parents[2]
-    env_data = os.environ.get("RECOMPLAUNCHER_DATA", "").strip()
-    data = Path(args.data_dir or env_data or (pkg / "data-pmcs"))
+    data = Path(args.data_dir) if args.data_dir else default_data_dir(pkg)
     return prepare(pkg, data, args.game or None)
 
 

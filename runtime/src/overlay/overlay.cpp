@@ -1,4 +1,5 @@
 #ifdef PMCS_CNFP01
+#include "pmcs_boot.h"
 #include "pmcs_pacing.h"
 #include "pmcs_qol.h"
 #include "pmcs_expand.h"
@@ -8,6 +9,7 @@
 #include "gfx/vulkan/pmcs_compatibility.h"
 #endif
 #include "../pmcs_controls.h"
+#include "../pmcs_save_transfer.h"
 #include "render_objects.h"
 #include "tooltip.h"
 #include "controls_options.h"
@@ -755,7 +757,19 @@ void tab_saves() {
 
     }
 #else
-    note("States folder: %s", ss::states_dir().c_str());
+    if (hostui::can_open_folder()) {
+        if (ImGui::Button("Open states folder")) {
+            std::string d = ss::states_dir();
+            hostui::post([d] {
+                std::error_code ec;
+                std::filesystem::create_directories(d, ec);
+                hostui::open_folder(d);
+            });
+        }
+        ImGui::SameLine();
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("States folder: %s", ss::states_dir().c_str());
 #endif
 #ifndef __ANDROID__
     tab_saves_folder();
@@ -776,6 +790,17 @@ void tab_saves_folder() {
     if (v.pending)
         note("From the next start: %s. Your save is copied there then (never moved).",
              v.chosen.empty() ? "the default folder" : v.chosen.c_str());
+    if (hostui::can_open_folder()) {
+        if (ImGui::Button("Open save folder")) {
+            std::string d = config::save_dir;
+            hostui::post([d] {
+                std::error_code ec;
+                std::filesystem::create_directories(d, ec);
+                hostui::open_folder(d);
+            });
+        }
+        ImGui::SameLine();
+    }
     if (ImGui::Button("Choose save folder...")) hostui::choose_save_folder([](std::string path) { save_folder::choose(path); });
     ImGui::SameLine();
     ImGui::BeginDisabled(!v.custom && v.chosen.empty());
@@ -785,6 +810,147 @@ void tab_saves_folder() {
          "cloud app keeps it the same on your computers. Only the save goes there: save states and settings stay on this "
          "computer. The change takes effect the next time you start the game. Close the game on one computer before "
          "playing on another.");
+
+    heading("Import / Export saves");
+    struct SaveTransferState {
+        std::mutex mu;
+        pmcs::save_transfer::TransferResult lastResult;
+        std::optional<pmcs::save_transfer::ImportPreview> pendingImport;
+        bool openImportPopup = false;
+    };
+    static SaveTransferState st;
+    auto start_import_pick = [&](bool fromFolder) {
+        auto cb = [](std::string picked) {
+            if (picked.empty()) return;
+            const std::string saveDir = config::save_dir;
+            const auto preview = pmcs::save_transfer::inspect_import(saveDir, picked);
+            if (!preview.ok) {
+                std::lock_guard<std::mutex> lk(st.mu);
+                st.lastResult = {false, false, preview.error, {}};
+                return;
+            }
+            if (!preview.hasExistingSave) {
+                const auto res = pmcs::save_transfer::apply_import(saveDir, picked);
+                std::lock_guard<std::mutex> lk(st.mu);
+                st.lastResult = res;
+                return;
+            }
+            std::lock_guard<std::mutex> lk(st.mu);
+            st.pendingImport = preview;
+            st.openImportPopup = true;
+        };
+        if (fromFolder) hostui::choose_file("Import saves from folder", "", true, cb);
+        else hostui::choose_file("Save archive or file (*.zip, *.bin)", "zip;bin", false, cb);
+    };
+
+    if (ImGui::Button("Export saves (.zip)...")) {
+        std::error_code ec;
+        std::filesystem::path saveParent = std::filesystem::absolute(config::save_dir, ec).parent_path();
+        if (saveParent.empty()) saveParent = std::filesystem::current_path(ec);
+        const std::string defPath = (saveParent / pmcs::save_transfer::default_zip_name()).string();
+        hostui::save_file("Export saves", "Save archive (*.zip)", "zip", defPath.c_str(), [](std::string picked) {
+            if (picked.empty()) return;
+            const auto res = pmcs::save_transfer::export_to_zip(config::save_dir, picked);
+            std::lock_guard<std::mutex> lk(st.mu);
+            st.lastResult = res;
+        });
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Export to folder...")) {
+        hostui::choose_file("Export saves to folder", "", true, [](std::string picked) {
+            if (picked.empty()) return;
+            const auto res = pmcs::save_transfer::export_to_folder(config::save_dir, picked);
+            std::lock_guard<std::mutex> lk(st.mu);
+            st.lastResult = res;
+        });
+    }
+
+    if (ImGui::Button("Import from .zip...")) start_import_pick(false);
+    ImGui::SameLine();
+    if (ImGui::Button("Import from folder...")) start_import_pick(true);
+    help("Export copies your save files (user/data*.bin, cf.bin, pr.bin) to a .zip archive or folder.\n"
+         "Import accepts a .zip archive, a save folder (including Cemu saves), or data00.bin.\n"
+         "Existing saves are always backed up to save-backups before overwriting.");
+
+    pmcs::save_transfer::TransferResult shownResult;
+    std::optional<pmcs::save_transfer::ImportPreview> shownPreview;
+    bool shouldOpenPopup = false;
+    {
+        std::lock_guard<std::mutex> lk(st.mu);
+        shownResult = st.lastResult;
+        shownPreview = st.pendingImport;
+        shouldOpenPopup = st.openImportPopup;
+        st.openImportPopup = false;
+    }
+
+    if (!shownResult.message.empty()) {
+        if (shownResult.ok) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.95f, 0.85f, 1.0f));
+            ImGui::TextWrapped("%s", shownResult.message.c_str());
+            ImGui::PopStyleColor();
+            if (!shownResult.outputPath.empty() && hostui::can_open_folder()) {
+                if (ImGui::Button("Open exported folder")) {
+                    std::error_code ec;
+                    std::filesystem::path p(shownResult.outputPath);
+                    std::string target = std::filesystem::is_directory(p, ec) ? shownResult.outputPath
+                                                                              : p.parent_path().string();
+                    hostui::post([target] { hostui::open_folder(target); });
+                }
+            }
+            if (shownResult.needRestart) {
+                note("Restart the game (or return to the title screen) to load the imported save.");
+                if (render::can_restart() && ImGui::Button("Restart now##import_save"))
+                    hostui::post([] { render::restart(); });
+            }
+        } else {
+            warn("%s", shownResult.message.c_str());
+        }
+    }
+
+    const bool back = navigation_pressed(input_map::menu_input(input_map::kB));
+    if (popup::begin("Import save?", shouldOpenPopup)) {
+        if (!shownPreview) {
+            ImGui::CloseCurrentPopup();
+            popup::end();
+        } else {
+            ImGui::PushTextWrapPos(popup::wrap_pos(34));
+            ImGui::TextWrapped("Replace your current save with the imported save?");
+            ImGui::Spacing();
+            ImGui::TextDisabled("From:");
+            ImGui::TextWrapped("%s", shownPreview->sourcePath.c_str());
+            ImGui::TextWrapped("%s", shownPreview->sourceSummary.c_str());
+            ImGui::Spacing();
+            ImGui::TextDisabled("Current save:");
+            ImGui::TextWrapped("%s", shownPreview->existingSummary.c_str());
+            ImGui::Spacing();
+            note("Your current save will be backed up to save-backups before overwriting.");
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+            if (ImGui::Button("Import & overwrite", ImVec2(150, 0))) {
+                const auto res = pmcs::save_transfer::apply_import(config::save_dir, shownPreview->sourcePath);
+                {
+                    std::lock_guard<std::mutex> lk(st.mu);
+                    st.lastResult = res;
+                    st.pendingImport.reset();
+                }
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(100, 0))) {
+                std::lock_guard<std::mutex> lk(st.mu);
+                st.pendingImport.reset();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SetItemDefaultFocus();
+            if (popup::dismissed(back)) {
+                if (back) g_pad_b_used = true;
+                std::lock_guard<std::mutex> lk(st.mu);
+                st.pendingImport.reset();
+                ImGui::CloseCurrentPopup();
+            }
+            popup::end();
+        }
+    }
 }
 
 void tab_saves_screenshots() {
@@ -916,6 +1082,40 @@ static void shader_cache_section() {
 #ifndef __ANDROID__
     {
         const auto exported = template_export::status();
+#ifdef PMCS_CNFP01
+#ifdef WWHD_HAS_VULKAN
+        const auto shaderStats = gfxvk::live_shader_stats();
+        if (shaderStats.session > 0)
+            note("Shader states saved: %zu (+%zu this session)", shaderStats.total, shaderStats.session);
+        else
+            note("Shader states saved: %zu", shaderStats.total);
+#endif
+        ImGui::BeginDisabled(exported.running);
+        if (ImGui::Button("Export shader template")) template_export::start();
+        ImGui::EndDisabled();
+        if (exported.ok && !exported.outputPath.empty() && hostui::can_open_folder()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Open export folder")) {
+                std::string dir = std::filesystem::u8path(exported.outputPath).parent_path().string();
+                hostui::post([dir] { hostui::open_folder(dir); });
+            }
+        }
+        if (hostui::can_open_folder()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Submit on GitHub")) {
+                const std::string url =
+                    "https://github.com/Flunnk/Recolored/issues/new?"
+                    "title=Shader%20template%20contribution&"
+                    "body=Attach%20your%20recolored-shaders.bin%20file%20here%20and%20mention%20which%20worlds%2Flevels%20you%20played."
+                    "%0A%0A%28The%20file%20contains%20only%20hashes%20and%20settings%2C%20no%20game%20files%20or%20shader%20code.%29";
+                hostui::post([url] { hostui::open_url(url); });
+            }
+        }
+        if (!exported.line.empty()) note("%s", exported.line.c_str());
+        help("Shaders and pipelines are recorded automatically as you play. Exporting saves recolored-shaders.bin\n"
+             "in your screenshots folder (hashes and settings only — no game files or shader code). Attach it on\n"
+             "GitHub so future builds precompile them for everyone and eliminate stutter.");
+#else
         ImGui::BeginDisabled(exported.running);
         if (ImGui::Button("Export shader template")) template_export::start();
         ImGui::EndDisabled();
@@ -923,6 +1123,7 @@ static void shader_cache_section() {
         help("Saves my-template.bin in the screenshots folder: the shader states and pipelines this computer\n"
              "recorded, as hashes and settings only (no shader code, no game data). Attach it to issue #177\n"
              "so the next release prepares them for everyone.");
+#endif
     }
 #endif
 }
@@ -1385,8 +1586,8 @@ void tab_graphics() {
 #ifdef PMCS_CNFP01
         static const char* const names[] = {"Shader compile: All known (exact)", "Fast (not exact)"};
         static const char* const tips[] = {
-            "Warm all cached pipelines at startup. Wait for new combinations on first use.",
-            "Allow draws to be skipped while new pipelines compile."};
+            "Warm all cached pipelines at startup and wait synchronously for new combinations on first use. Complete frames, but may stutter on new areas.",
+            "Default (recommended). Compiles new pipelines asynchronously to prevent shader stutter. Objects or effects may briefly pop in; anything read back or saved still waits."};
 #else
         static const char* const names[] = {"Shader compile: Off (exact)", "Fast (not exact)"};
         static const char* const tips[] = {
@@ -1899,7 +2100,7 @@ void tab_shortcuts() {
         bool newAssist = assist;
         if (check("Cutout line assist (Right Stick)", assist, &newAssist))
             hostui::post([newAssist] { pmcs::set_cutout_assist_enabled(newAssist); });
-        help("Optional lane assist (off by default) that gently guides Right Stick movement along\n"
+        help("Optional lane assist (on by default) that gently guides Right Stick movement along\n"
              "the dotted cutout line and its corners without holding any extra button. Mouse always\n"
              "takes immediate priority.");
     }
@@ -2574,6 +2775,37 @@ void controls_controller_page(input_map::Mapping& m, bool pro) {
     } else if (!m.preset.gamecube && fl == input_map::FaceLayout::kCustom) {
         disabled_after("Custom bindings");
     }
+    heading("Button prompts");
+    {
+        static constexpr input_map::Mapping::Prompts kPromptOrder[] = {
+            input_map::Mapping::Prompts::kAuto,
+            input_map::Mapping::Prompts::kPlayStation,
+            input_map::Mapping::Prompts::kXbox,
+            input_map::Mapping::Prompts::kNintendo,
+            input_map::Mapping::Prompts::kGameCube,
+            input_map::Mapping::Prompts::kKeyboard,
+            input_map::Mapping::Prompts::kOriginal,
+        };
+        int promptIdx = 0;
+        for (int i = 0; i < 7; ++i)
+            if (m.prompts == kPromptOrder[i]) { promptIdx = i; break; }
+        if (combo("Prompt icons", &promptIdx,
+                  "Automatic\0PlayStation\0Xbox\0Nintendo\0GameCube\0Keyboard / mouse\0Original (Wii U)\0")) {
+            m.prompts = kPromptOrder[promptIdx];
+            edit_set(m);
+        }
+        help("Choose the controller button icon style used for in-game prompts, Title, Manual, Battle, and Pause menus.\n"
+             "Automatic detects PlayStation, Xbox, Nintendo, GameCube, or Keyboard/Mouse automatically.");
+        if (m.prompts == input_map::Mapping::Prompts::kAuto) {
+            const input_map::PromptStyle active = input_map::active_prompt_style();
+            const char* resolved = active.face == input_map::FaceStyle::kPlayStation ? "PlayStation"
+                                 : active.face == input_map::FaceStyle::kXbox ? "Xbox"
+                                 : active.face == input_map::FaceStyle::kGameCube ? "GameCube"
+                                 : active.face == input_map::FaceStyle::kKeyboard ? "Keyboard / mouse"
+                                 : "Original (Wii U)";
+            disabled_after(std::string("Using ") + resolved);
+        }
+    }
     heading("Sticks, vibration and gyro");
     // Device tuning (controls_options.h) wraps in a narrow window.
     controls_options::Values o;
@@ -2641,8 +2873,7 @@ void controls_controller_page(input_map::Mapping& m, bool pro) {
     heading("Menus and background input");
 #ifndef __ANDROID__
     // issue #267 (not on Android: the app is in front or paused there). Saved with the controls; the host
-    // applies it at once (input_sdl.cpp, gfx/input.mm); beside Skip, or below it in a narrow window
-    flow::next(flow::check("Controller input in the background"), 24);
+    // applies it at once (input_sdl.cpp, gfx/input.mm).
     if (check("Controller input in the background", m.background_controllers, &v)) {
         m.background_controllers = v;
         edit_set(m);
@@ -2887,6 +3118,33 @@ void perf_line() {
     ImGui::End();
     ImGui::PopStyleVar();
 }
+#ifdef PMCS_CNFP01
+// A fixed-width percentage keeps the bar still as the digit count changes.
+// Draw directly so this notice never takes focus or captures a click.
+void draw_shader_progress(ImVec2 screen) {
+    const char* label = game_lang::started() == 5 ? "Compilando shaders" : "Compiling shaders";
+    const unsigned percent = pmcs::warm_percent();
+    char value[8];
+    snprintf(value, sizeof value, "%u%%", percent);
+    const float scale = std::clamp(screen.x / 1152.f, 0.7f, 1.f);
+    const float size = ImGui::GetFontSize() * scale;
+    const float margin = 12.f * scale, pad = 10.f * scale;
+    const float width = (ImGui::CalcTextSize(label).x + ImGui::CalcTextSize("99%").x + 36.f) * scale;
+    const float bottom = screen.y - margin, top = bottom - size - 23.f * scale;
+    const float left = margin + pad, right = margin + width - pad;
+    auto* draw = ImGui::GetForegroundDrawList();
+    draw->AddRectFilled({margin, top}, {margin + width, bottom}, IM_COL32(12, 20, 34, 224), 9.f * scale);
+    const float y = top + 6.f * scale;
+    draw->AddText(ImGui::GetFont(), size, {left, y}, IM_COL32_WHITE, label);
+    draw->AddText(ImGui::GetFont(), size, {right - ImGui::CalcTextSize(value).x * scale, y},
+                  IM_COL32(123, 220, 255, 255), value);
+    const float bar = bottom - 11.f * scale, end = bottom - 7.f * scale;
+    draw->AddRectFilled({left, bar}, {right, end}, IM_COL32(255, 255, 255, 56), 2.f);
+    if (percent)
+        draw->AddRectFilled({left, bar}, {left + (right - left) * (percent / 100.f), end},
+                            IM_COL32(58, 191, 241, 255), 2.f);
+}
+#endif
 void perf_window(bool menu_open) {
     const double t = now_s();
     update_fps(t);
@@ -3594,7 +3852,9 @@ void draw_battle_face_badge(ImDrawList* draw, ImFont* font, ImVec2 center, float
     ImU32 border = IM_COL32(245, 245, 245, 255);
     ImU32 textCol = IM_COL32_WHITE;
 
-    if (style.face == FaceStyle::kXbox) {
+    const bool nintendoPrompt = style.face == FaceStyle::kXbox &&
+                                input_map::current().prompts == input_map::Mapping::Prompts::kNintendo;
+    if (style.face == FaceStyle::kXbox && !nintendoPrompt) {
         static constexpr ImU32 kXboxFill[4] = {
             IM_COL32(47, 168, 79, 248),
             IM_COL32(217, 65, 65, 248),
@@ -3622,7 +3882,7 @@ void draw_battle_face_badge(ImDrawList* draw, ImFont* font, ImVec2 center, float
             IM_COL32(76, 186, 94, 255),
         };
         fill = IM_COL32(34, 38, 46, 248);
-        border = kNinRing[wiiuIdx];
+        border = kNinRing[nintendoPrompt ? mapped : wiiuIdx];
         textCol = IM_COL32_WHITE;
     }
 
@@ -3752,6 +4012,8 @@ void draw_battle_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, con
         if (bs.selectedCount == 0u) {
             if ((bs.flags & 0x0001u) == 0u)
                 draw_battle_shoulder_badge(draw, font, to_screen(274.0f, 324.0f, Anchor::Left), s, input_map::kZL, style, alpha);
+            if (bs.slotVisible)
+                draw_battle_shoulder_badge(draw, font, to_screen(824.0f, 62.0f, Anchor::Center), s, input_map::kR, style, alpha);
         } else {
             draw_battle_face_badge(draw, font, to_screen(274.0f, 324.0f, Anchor::Left), s, 1, style, alpha);
             draw_battle_shoulder_badge(draw, font, to_screen(824.0f, 62.0f, Anchor::Center), s, input_map::kR, style, alpha);
@@ -3895,6 +4157,45 @@ void draw_card_shop_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, 
             draw_battle_shoulder_badge(draw, font, to_screen(824.0f, 62.0f), s, input_map::kR, style, 1.0f);
         }
     }
+}
+
+void draw_paperyze_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, const pmcs::PaperyzeHudState& pz) {
+    float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
+    pmcs_to_screen(displaySize, 640.0f, 360.0f, s);
+    using Anchor = pmcs::expand::OverlayAnchor;
+    auto to_screen = [&](float gx, float gy, Anchor anchor = Anchor::Guest, bool pinTop = false) {
+        float tmp = s;
+        return pmcs_to_screen(displaySize, gx, gy, tmp, anchor, pinTop);
+    };
+    const input_map::PromptStyle style = input_map::active_prompt_style();
+
+    if (pz.detailsOpen) {
+        draw_battle_face_badge(draw, font, to_screen(1214.0f, 672.0f, Anchor::Right), s, 1, style, 1.0f);
+        return;
+    }
+
+    if (pz.canCancel)
+        draw_battle_face_badge(draw, font, to_screen(264.0f, 88.0f, Anchor::Left, true), s, 1, style, 1.0f);
+    if (pz.canDetails)
+        draw_battle_face_badge(draw, font, to_screen(342.0f, 654.0f, Anchor::Center), s, 2, style, 1.0f);
+    if (pz.hasFocusCard) {
+        const float ax = std::clamp(pz.focusCardX, 32.0f, 1248.0f);
+        const float ay = std::clamp(pz.focusCardY - 102.0f, 360.0f, 610.0f);
+        draw_battle_face_badge(draw, font, to_screen(ax, ay, Anchor::Guest), s, 0, style, 1.0f);
+    }
+}
+
+void draw_battle_spin_prompts(ImDrawList* draw, ImFont* font, ImVec2 displaySize, const pmcs::BattleSpinHudState& sp) {
+    if (!sp.canPressR) return;
+    float s = std::min(displaySize.x / 1280.0f, displaySize.y / 720.0f);
+    pmcs_to_screen(displaySize, 640.0f, 360.0f, s);
+    using Anchor = pmcs::expand::OverlayAnchor;
+    auto to_screen = [&](float gx, float gy, Anchor anchor = Anchor::Guest, bool pinTop = false) {
+        float tmp = s;
+        return pmcs_to_screen(displaySize, gx, gy, tmp, anchor, pinTop);
+    };
+    const input_map::PromptStyle style = input_map::active_prompt_style();
+    draw_battle_shoulder_badge(draw, font, to_screen(874.0f, 574.0f, Anchor::Center), s, input_map::kR, style, 1.0f);
 }
 
 void draw_cutout_prompt(ImDrawList* draw, ImFont* font, ImVec2 displaySize,
@@ -4297,6 +4598,10 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
                                   (showPromptsPref || (pauseHud.tab == pmcs::PauseTab::Items && pauseHud.itemsHasFocus));
     pmcs::CardShopHudState cardShopHud{};
     const bool showCardShop = !open && !text && !showPauseOverlay && showPromptsPref && pmcs::card_shop_hud_state(cardShopHud);
+    pmcs::PaperyzeHudState paperyzeHud{};
+    const bool showPaperyze = !open && !text && !showPauseOverlay && showPromptsPref && pmcs::paperyze_hud_state(paperyzeHud);
+    pmcs::BattleSpinHudState battleSpinHud{};
+    const bool showBattleSpin = !open && !text && !showPauseOverlay && showPromptsPref && pmcs::battle_spin_hud_state(battleSpinHud);
     pmcs::CutoutHudState cutoutHud{};
     const bool showCutoutPrompt = !open && !text && !showPauseOverlay && showPromptsPref && pmcs::cutout_hud_state(cutoutHud);
     static double cutoutStartAt = -1.0;
@@ -4326,12 +4631,14 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     std::string battleTalk;
     const bool showBattleTalk = !open && !text && pmcs::battle_dialogue(battleTalk);
 #ifdef PMCS_CNFP01
+    const bool showWarmup = pmcs::warming() && pmcs::scan_ready.load();
     pmcs::menupad::FocusHudState menuFocus{};
     const bool showMenuFocus = !open && !text && pmcs::menupad::focus_hud_state(menuFocus);
 #else
+    constexpr bool showWarmup = false;
     constexpr bool showMenuFocus = false;
 #endif
-    if (!showShop && !showBattlePrompts && !showPauseOverlay && !showCardShop && !showCutoutPrompt && !showBattleTalk && !showMenuFocus && !open && !perf && !text && toast.empty() && !guesthud::active() && !file_select_quit::visible() && !mods_busy && !stereoPointer && drawn_layers.empty()) {
+    if (!showWarmup && !showShop && !showBattlePrompts && !showPauseOverlay && !showCardShop && !showPaperyze && !showBattleSpin && !showCutoutPrompt && !showBattleTalk && !showMenuFocus && !open && !perf && !text && toast.empty() && !guesthud::active() && !file_select_quit::visible() && !mods_busy && !stereoPointer && drawn_layers.empty()) {
         if (U.init) {  // forget events and pressed keys while nothing is shown
             std::lock_guard<std::mutex> lk(g_mu);
             g_events.clear();
@@ -4430,6 +4737,9 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     for (const ext::FrameLayer* layer : drawn_layers) covered |= layer->draw(io.DisplaySize.x, io.DisplaySize.y);
     if (perfMode == PerfOverlay::Full) perf_window(open);
     else if (perfMode == PerfOverlay::Minimal) perf_line();
+#ifdef PMCS_CNFP01
+    if (showWarmup && !covered) draw_shader_progress(io.DisplaySize);
+#endif
     if (!toast.empty() && !covered) {
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - 24), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
         ImGui::SetNextWindowBgAlpha(0.7f);
@@ -4489,6 +4799,12 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     if (showCardShop) {
         draw_card_shop_prompts(ImGui::GetForegroundDrawList(), ImGui::GetFont(), io.DisplaySize, cardShopHud);
     }
+    if (showPaperyze) {
+        draw_paperyze_prompts(ImGui::GetForegroundDrawList(), ImGui::GetFont(), io.DisplaySize, paperyzeHud);
+    }
+    if (showBattleSpin) {
+        draw_battle_spin_prompts(ImGui::GetForegroundDrawList(), ImGui::GetFont(), io.DisplaySize, battleSpinHud);
+    }
     if (showCutoutPrompt && cutoutPromptAlpha > 0.01f) {
         draw_cutout_prompt(ImGui::GetForegroundDrawList(), ImGui::GetFont(), io.DisplaySize, cutoutHud, t, cutoutPromptAlpha);
     }
@@ -4525,7 +4841,7 @@ void test_pad_values(float* v) { test_pad(v); }
 static void tab_qol() {
     bool v = false;
     heading("Quality of Life");
-    note("Optional improvements ported from Paint Splash (MPL-2.0). Disabled by default.");
+    note("Includes improvements ported from Paint Splash (MPL-2.0).");
 
     const bool unusedFixed = getenv("PMCS_QOL_UNUSED_CARDS") != nullptr;
     if (check("Recover unused battle cards", pmcs::qol::unusedCards.load(), &v, !unusedFixed))
@@ -4547,6 +4863,13 @@ static void tab_qol() {
     help("Displays dialogue text instantly instead of letter by letter.\n"
          "Songs, dances and ending scenes keep original timing for audio sync.");
     if (textFixed) note("Set by PMCS_QOL_INSTANT_TEXT for this start.");
+
+#ifdef PMCS_CNFE01
+    if (check("Skip title animation with A", pmcs::qol::titleSkip.load(), &v, true))
+        post_changed([v] { pmcs::qol::titleSkip = v; });
+    help("Once shaders are ready, press A to reveal the start prompt.\n"
+         "Press A again to start the game.");
+#endif
 
     const bool introFixed = getenv("PMCS_QOL_INTRO_SKIP") != nullptr;
     if (check("Skip intro movie", pmcs::qol::introSkip.load(), &v, !introFixed))

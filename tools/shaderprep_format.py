@@ -378,13 +378,24 @@ def vulkan_payload(p):
 SEAL_MAGIC = b'WWHS0001'
 SEAL_KEY_FILES = ('Common/Shaders/Prim/wii_pipeline.sharcfb', 'Common/Shaders/particle/wii_pipeline.sharcfb',
                   'Common/Shaders/render_buffer/render_buffer.sharcfb')
+PMCS_SEAL_KEY_FILES = ('shaders/aa.bfsha.lz', 'shaders/basic.bfsha.lz', 'shaders/ui.bfsha.lz')
+
+def seal_key_files(content):
+    """Return the seal key file list matching the game layout under content."""
+    import os
+    if os.path.isdir(os.path.join(content, 'content')):
+        content = os.path.join(content, 'content')
+    for candidate in (SEAL_KEY_FILES, PMCS_SEAL_KEY_FILES):
+        if all(os.path.isfile(os.path.join(content, *rel.split('/'))) for rel in candidate):
+            return candidate
+    return SEAL_KEY_FILES
 
 def game_key(content):
     """The sealing key from the game's content folder; ValueError when a key file is missing."""
     import hashlib, os
     if os.path.isdir(os.path.join(content, 'content')): content = os.path.join(content, 'content')  # the game folder
     h = hashlib.sha256(b'WWHD shader template key 1\0')
-    for rel in SEAL_KEY_FILES:
+    for rel in seal_key_files(content):
         path = os.path.join(content, *rel.split('/'))
         try:
             with open(path, 'rb') as f: digest = hashlib.sha256(f.read()).digest()
